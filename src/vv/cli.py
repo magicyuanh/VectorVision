@@ -1,14 +1,20 @@
-"""CLI 入口（M0 骨架，无业务逻辑）。
+"""CLI 入口（M0 骨架 + M1 增量：analyze --output JSON 落盘）。
 
 P0 命令（docs/06 §2）：`version` 与 `self-check` 在 M0 落地可用；
-`analyze` / `batch` / `mcp` 为占位注册，业务实现自 M1/M3/P1 起。
-stdout 纯净原则（docs/06 §2.4）：日志/进度一律走 stderr。
+`analyze` 自 M1 增量起支持 `--output` 落盘（VectorService → JSON），完整
+DrawingReport/schemaVersion/manifest 自 M3 实现；`batch` / `mcp` 为占位注册。
+stdout 纯净原则（docs/06 §2.4）：日志/进度一律走 stderr；`--quiet` 时 stdout
+仅输出产物路径（供脚本 `$(cadread analyze x.dwg --quiet)` 取路径）。
 """
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import click
 
+from vv.exceptions import CadReadError
 from vv.version import __version__
 
 
@@ -38,6 +44,13 @@ def self_check_cmd() -> None:
 @click.option(
     "--out", "out_dir", type=click.Path(file_okay=False), default="./output", show_default=True
 )
+@click.option(
+    "--output",
+    "output_path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="分析结果 JSON 落盘路径（目录不存在自动创建）；缺省时 JSON 输出到 stdout。",
+)
 @click.option("--no-cache", is_flag=True, default=False, help="跳过结果缓存，强制重新分析。")
 @click.option("--config", "config_path", type=click.Path(exists=True, dir_okay=False), default=None)
 @click.option("--include-absolute-path", is_flag=True, default=False)
@@ -47,15 +60,65 @@ def analyze_cmd(
     dwg: str,
     mode: str,
     out_dir: str,
+    output_path: Path | None,
     no_cache: bool,
     config_path: str | None,
     include_absolute_path: bool,
     verbose: bool,
     quiet: bool,
 ) -> None:
-    """分析单个 DWG/DXF 图纸，产出结构化 JSON（M3 实现，M0 占位）。"""
-    click.echo("[warn] analyze 命令为 M0 占位，业务实现自 M3 起（docs/06 §2.2）", err=True)
-    raise click.ClickException("analyze 尚未实现（M0 骨架阶段）")
+    """分析单个 DWG/DXF 图纸，产出结构化 JSON（M1 增量：--output 落盘；完整版 M3）。
+
+    --output 指定 JSON 落盘路径（显式路径，不自动造名）；缺省时 VectorReport
+    序列化 JSON 输出到 stdout。DXF 输入直通 VectorService（跳过 ODA 转换）。
+    """
+    from vv.adapters.dxf_adapter import EzdxfAdapter
+    from vv.adapters.oda_bridge import OdaConverterAdapter
+    from vv.services.vector_service import VectorService
+
+    # M1 只打通矢量路（mode=vector 语义）；auto/vision 待 M3 双路融合。
+    try:
+        oda = OdaConverterAdapter()
+        ezdxf = EzdxfAdapter()
+        service = VectorService(oda=oda, ezdxf=ezdxf)
+
+        dwg_path = Path(dwg)
+        if dwg_path.suffix.lower() == ".dxf":
+            # DXF 输入直通（跳过 ODA，无需外部依赖，M1 增量主路径）。
+            report = service.analyze(dwg_path, dxf_path=dwg_path)
+        else:
+            # DWG 输入走 ODA 转换（ODA 不可用抛 OdaNotInstalledError → CADREAD_EXIT=2；
+            # 转换失败转降级报告，不抛）。
+            report = service.analyze(dwg_path)
+
+        json_text = report.model_dump_json(by_alias=True, indent=2)
+    except CadReadError as exc:
+        click.echo(f"[error] {exc}", err=True)
+        click.echo(f"CADREAD_EXIT={exc.exit_code}", err=True)
+        sys.exit(exc.exit_code)
+
+    if output_path is not None:
+        _write_json_dump(json_text, output_path)
+        if quiet:
+            click.echo(str(output_path))
+        else:
+            click.echo(f"[ok] report -> {output_path}")
+        return
+
+    # 无 --output：JSON 输出到 stdout（docs/06 §2.4 stdout 纯净原则）。
+    click.echo(json_text)
+
+
+def _write_json_dump(json_text: str, output_path: Path) -> None:
+    """把 JSON 文本落盘：UTF-8 无 BOM、LF（docs/09 §5 第 7 条）。
+
+    目录不存在则自动创建；写入前先清空已存在文件（避免残留覆盖不完整）；
+    JSON 文本以 LF 换行结尾（POSIX 文本文件规范）。
+    """
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    text = json_text if json_text.endswith("\n") else json_text + "\n"
+    output_path.write_text(text, encoding="utf-8", newline="\n")
 
 
 @main.command("batch")
