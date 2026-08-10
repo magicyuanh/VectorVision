@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "vv"
 # V1：版本号唯一主源（docs/04 §6.1 版本四路纪律）
 # 改版本只改这里，随后同步 version.py / dist-info / 守护断言。
-version = "0.1.0"
+version = "0.2.0"
 description = "VectorVision (vv)：CAD 图纸读取与理解工具（DWG/DXF → 双路提取 → 融合 JSON）"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-08-10
+
+### Added
+- ODA 转换桥 `src/vv/adapters/oda_bridge.py`：DWG→DXF（ACAD2018 目标版本），`fmt` 白名单收窄为 `{DXF}`（PDF 传参抛 `ConversionError`），转换产物轮询等待 + 幂等
+- ezdxf 五提取器 `src/vv/adapters/dxf_adapter.py`：图层（F2-2）、文字、尺寸、块引用、实体统计（F3-1~F3-5）
+- `VectorService.analyze`（`src/vv/services/vector_service.py`）：三级降级（ODA→ezdxf→纯几何统计），输出 `VectorReport` 中间对象
+- 测试样本自产：`tests/samples/make_samples.py` + `tests/samples/generated/*.dxf`（assembly_multi/chinese_annot/corrupt/empty/image_only/mech_part）
+- 真连样本登记：`tests/samples/real/README.md` 登记用户确认的 `轴.dwg` + `压力机整机.dwg`（真实 DWG 不入库，开发期素材放 `samples/`）
+- 命名对齐：docs/01/04/05/06/07 路径与类名统一到 `src/vv` 实际布局（`cadread/...` → `src/vv/...`，含 05 §2.1 107 行对齐注）
+- 真连冒烟 `tests/smoke/test_convert_smoke.py`：ODA 真连转换 + 五提取器弱版断言（T05 收口）
+
+### Changed
+- 版本 0.1.0 → 0.2.0（M1 新增功能，语义化版本 MINOR 升级；docs/04 §6.1 版本四路同步）
+
+### Fixed
+- ODA PDF 输出不支持处理：`convert()` `fmt` 白名单 `{DXF}`，PDF 传参明确报错而非静默/半支持（docs/06 §3.1 R13）
+- `.gitignore` 补 `/samples/`：用户真实 DWG 开发期素材不入库，不误伤 `tests/samples/`（程序化样本 + 登记清单）
+
+### Removed
+- PDF 渲染分支（M2 渲染路线负责）：删除 PDF fmt 相关 convert 分支与冒烟用例 2「自产 DXF 转 PDF」
+
 ## [0.1.0] - 2026-08-10
 
 ### Added

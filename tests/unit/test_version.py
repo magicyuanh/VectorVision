@@ -33,7 +33,7 @@ def _version_py_version() -> str:
 
 def test_package_importable() -> None:
     """包可导入且暴露 __version__。"""
-    assert vv.__version__ == "0.1.0"
+    assert vv.__version__ == "0.2.0"
 
 
 def test_cli_entry_exists() -> None:
