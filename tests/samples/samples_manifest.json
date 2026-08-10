@@ -1,0 +1,82 @@
+{
+  "schemaVersion": "1.0.0",
+  "samples": [
+    {
+      "path": "generated/mech_part.dxf",
+      "type": "generated",
+      "purpose": "机械零件：尺寸/图层/文字/块/实体统计（F3-1~F3-5 自产载体）",
+      "expected": {
+        "measurements": [67.0, 12.5, 30.0],
+        "layerNames": ["0", "Defpoints", "轮廓", "尺寸", "中心线", "冻结层"],
+        "frozenLayer": "冻结层",
+        "blockNames": ["HOLE_M8"],
+        "blockCount": 2,
+        "textKinds": ["TEXT", "MTEXT"]
+      },
+      "source": "tests/samples/make_samples.py (程序化生成)"
+    },
+    {
+      "path": "generated/assembly_multi.dxf",
+      "type": "generated",
+      "purpose": "装配多块：多 INSERT、同名块多引用、ATTRIB（BOM 雏形 F3-4）",
+      "expected": {
+        "blockNames": ["BOLT_M8", "NUT_M8", "WASHER_M8"],
+        "blockCounts": {"BOLT_M8": 3, "NUT_M8": 3, "WASHER_M8": 3},
+        "attribTags": ["PART_NO"]
+      },
+      "source": "tests/samples/make_samples.py (程序化生成)"
+    },
+    {
+      "path": "generated/chinese_annot.dxf",
+      "type": "generated",
+      "purpose": "中文标注：中文 TEXT/MTEXT + 中文图层名（F3-2 中文不乱码）",
+      "expected": {
+        "textContains": ["压力机 总装图", "技术要求", "未注圆角"],
+        "layerNamesContain": ["中文标注层", "标题栏"]
+      },
+      "source": "tests/samples/make_samples.py (程序化生成)"
+    },
+    {
+      "path": "generated/empty.dxf",
+      "type": "generated",
+      "purpose": "空图：modelspace 无任何实体 → is_empty=True 降级（R6）",
+      "expected": {"isEmpty": true},
+      "source": "tests/samples/make_samples.py (程序化生成)"
+    },
+    {
+      "path": "generated/image_only.dxf",
+      "type": "generated",
+      "purpose": "纯图片型：IMAGE-only → is_empty=False 正常输出（R6）",
+      "expected": {"isEmpty": false, "countsContain": ["IMAGE"]},
+      "source": "tests/samples/make_samples.py (程序化生成)"
+    },
+    {
+      "path": "generated/corrupt.dxf",
+      "type": "generated",
+      "purpose": "损坏样本：截断 → recover 兜底（dxf_recovered 降级，R3）",
+      "expected": {"recovered": true},
+      "source": "tests/samples/make_samples.py (程序化生成)"
+    },
+    {
+      "path": "real/轴.dwg",
+      "type": "real",
+      "purpose": "真连核心样本：6 尺寸 measurement 逐条核对（F3-3）",
+      "expected": {
+        "measurements": [67.0, 30.0, 30.0, 32.0, 24.5, 36.0]
+      },
+      "source": "用户提供，已确认内部测试可用"
+    },
+    {
+      "path": "real/压力机整机.dwg",
+      "type": "real",
+      "purpose": "真连核心样本：18 尺寸 + 中文图层 + 布局≥2（F3-1/F3-3）+ INSERT 块引用 BOM 雏形（F3-4，已知局限：无装配 BOM 图）",
+      "expected": {
+        "dimensionCount": 18,
+        "layoutCountMin": 2,
+        "layerNamesContainChinese": true,
+        "blockRefCountMin": 1
+      },
+      "source": "用户提供，已确认内部测试可用"
+    }
+  ]
+}

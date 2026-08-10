@@ -10,6 +10,10 @@ dist/
 venv/
 env/
 
+# ===== 临时探针文件（不入库）=====
+tmp_probe*.py
+tmp_*.py
+
 # ===== 测试/工具缓存 =====
 .pytest_cache/
 .mypy_cache/
@@ -57,6 +61,12 @@ cache/
 *.log
 *.report.json
 *.report.json.sha256
+
+# ===== 用户提供的真实 DWG 源样本（开发期素材，不入库）=====
+# 09 v1.1 R2：samples/ 5 张建筑电气 DWG + 用户确认的轴/压力机整机等真实 DWG，
+# 仅作开发期素材与真连冒烟运行时来源；git 忽略不入库（真连样本登记见 tests/samples/real/README.md）。
+# 注意：仅忽略仓库根 samples/（真实 DWG），不误伤 tests/samples/（程序化样本 + 登记清单）。
+/samples/
 
 # ===== 编辑器/OS =====
 .vscode/
