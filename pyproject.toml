@@ -22,12 +22,15 @@ classifiers = [
 ]
 
 # 运行期依赖（docs/04 §2.2 / docs/06 §6 契约清单；M0 骨架不直接使用，自 M1 起生效）
+# M2（D-M11）：matplotlib>=3.8 升为核心 dependencies（视觉路 P0 功能，漏装即整路不可用；
+# render extra 名保留兼容，M1 文档已提）。
 dependencies = [
     "click>=8.1,<9",
     "httpx>=0.27,<1",
     "pydantic>=2.7,<3",
     "platformdirs>=4.2,<5",
     "ezdxf>=1.3,<2",
+    "matplotlib>=3.8",
 ]
 
 [project.optional-dependencies]
@@ -36,6 +39,11 @@ dev = [
     "pytest-cov>=5.0",
     "ruff>=0.5",
     "mypy>=1.10",
+]
+# 兼容名：M1 文档曾把 matplotlib 列为 render extra（docs/09 §4）；D-M11 升核心后保留此名，
+# 供早期按 extra 安装的环境继续可用（内容与核心依赖一致）。
+render = [
+    "matplotlib>=3.8",
 ]
 
 [project.scripts]

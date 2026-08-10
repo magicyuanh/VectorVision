@@ -1,8 +1,10 @@
-"""CLI 入口（M0 骨架 + M1 增量：analyze --output JSON 落盘）。
+"""CLI 入口（M0 骨架 + M1 增量：analyze --output JSON 落盘 + M2 增量：--mode vision）。
 
 P0 命令（docs/06 §2）：`version` 与 `self-check` 在 M0 落地可用；
 `analyze` 自 M1 增量起支持 `--output` 落盘（VectorService → JSON），完整
 DrawingReport/schemaVersion/manifest 自 M3 实现；`batch` / `mcp` 为占位注册。
+M2 增量（docs/10 §4/§5 T04）：`--mode vision` 分支 → VisionService（RenderAdapter +
+VisionAdapter + VisionService → VisionReport JSON）；`--mode auto` 维持 M1 现状（M3 补双路）。
 stdout 纯净原则（docs/06 §2.4）：日志/进度一律走 stderr；`--quiet` 时 stdout
 仅输出产物路径（供脚本 `$(cadread analyze x.dwg --quiet)` 取路径）。
 """
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -67,29 +70,48 @@ def analyze_cmd(
     verbose: bool,
     quiet: bool,
 ) -> None:
-    """分析单个 DWG/DXF 图纸，产出结构化 JSON（M1 增量：--output 落盘；完整版 M3）。
+    """分析单个 DWG/DXF 图纸，产出结构化 JSON（M1 增量：--output 落盘；M2：--mode vision）。
 
     --output 指定 JSON 落盘路径（显式路径，不自动造名）；缺省时 VectorReport
-    序列化 JSON 输出到 stdout。DXF 输入直通 VectorService（跳过 ODA 转换）。
+    序列化 JSON 输出到 stdout。DXF 输入直通 Service（跳过 ODA 转换）。
+    --mode vision（M2）：视觉路 → VisionReport；--mode vector/auto 维持 M1 现状
+    （auto 双路融合 M3 补全）。
     """
     from vv.adapters.dxf_adapter import EzdxfAdapter
     from vv.adapters.oda_bridge import OdaConverterAdapter
+    from vv.adapters.render_adapter import RenderAdapter
+    from vv.adapters.vision_adapter import VisionAdapter
     from vv.services.vector_service import VectorService
+    from vv.services.vision_service import VisionService
 
-    # M1 只打通矢量路（mode=vector 语义）；auto/vision 待 M3 双路融合。
+    # M2：--mode vision → VisionService（RenderAdapter + VisionAdapter + VisionService）。
     try:
         oda = OdaConverterAdapter()
-        ezdxf = EzdxfAdapter()
-        service = VectorService(oda=oda, ezdxf=ezdxf)
-
         dwg_path = Path(dwg)
-        if dwg_path.suffix.lower() == ".dxf":
-            # DXF 输入直通（跳过 ODA，无需外部依赖，M1 增量主路径）。
-            report = service.analyze(dwg_path, dxf_path=dwg_path)
+        dxf_path = dwg_path if dwg_path.suffix.lower() == ".dxf" else None
+
+        if mode == "vision":
+            from vv.config import ServiceConfig, VisionConfig
+
+            service: Any = VisionService(
+                oda=oda,
+                render=RenderAdapter(),
+                vision=VisionAdapter(),
+                config=ServiceConfig(),
+                vision_config=VisionConfig(),
+            )
+            report = service.analyze(dwg_path, dxf_path=dxf_path)
         else:
-            # DWG 输入走 ODA 转换（ODA 不可用抛 OdaNotInstalledError → CADREAD_EXIT=2；
-            # 转换失败转降级报告，不抛）。
-            report = service.analyze(dwg_path)
+            # M1 只打通矢量路（mode=vector 语义）；auto 待 M3 双路融合。
+            ezdxf = EzdxfAdapter()
+            service = VectorService(oda=oda, ezdxf=ezdxf)
+            if dxf_path is not None:
+                # DXF 输入直通（跳过 ODA，无需外部依赖，M1 增量主路径）。
+                report = service.analyze(dwg_path, dxf_path=dxf_path)
+            else:
+                # DWG 输入走 ODA 转换（ODA 不可用抛 OdaNotInstalledError → CADREAD_EXIT=2；
+                # 转换失败转降级报告，不抛）。
+                report = service.analyze(dwg_path)
 
         json_text = report.model_dump_json(by_alias=True, indent=2)
     except CadReadError as exc:

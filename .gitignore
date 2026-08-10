@@ -13,14 +13,26 @@ env/
 # ===== 临时探针文件（不入库）=====
 tmp_probe*.py
 tmp_*.py
+tmp_*.pdf
+tmp_*.png
+tmp_*.dxf
 
 # ===== 测试/工具缓存 =====
 .pytest_cache/
+.pytest_tmp*/
+.pytest_st*/
+.pytest_final/
 .mypy_cache/
+.mypy_cache_tmp/
 .ruff_cache/
 .coverage
 coverage.xml
 htmlcov/
+# 测试运行临时输出（safe-delete 沙箱干预时残留）
+final_test.txt
+smoke_out.txt
+ut_out.txt
+wrapper_out.txt
 
 # ===== 密钥/凭据（禁入类别 1：密钥）=====
 *.env

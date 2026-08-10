@@ -1,4 +1,4 @@
-"""程序化生成 M1 测试样本（tests/samples/generated/，docs/07 §3.1 / docs/09 T05）。
+"""程序化生成 M1/M2 测试样本（tests/samples/generated/，docs/07 §3.1 / docs/09 T05 / docs/10 T02）。
 
 三类 + 空图 + 图片-only + 损坏样本（L1/L2 依赖）：
 - mech_part.dxf        机械零件：尺寸/图层/文字/块/实体统计
@@ -7,6 +7,9 @@
 - empty.dxf            空图（modelspace 无任何实体 → is_empty=True）
 - image_only.dxf       纯图片型（IMAGE-only → is_empty=False，R6）
 - corrupt.dxf          损坏样本（截断 → recover 兜底 / ExtractionError）
+
+M2 渲染样本（docs/10 T02 UT-REN-01~05 载体）：
+- render_chinese.dxf   中文标注渲染样本：中文 TEXT/MTEXT + 标题栏关键项（渲染双产物/中文字体断言）
 
 用法：python tests/samples/make_samples.py [--force]
 输出：tests/samples/generated/*.dxf（UTF-8 无 BOM、LF、indent 不适用——DXF 二进制语义由 ezdxf 保证）
@@ -127,6 +130,40 @@ def build_corrupt(path: Path, source: Path) -> None:
     path.write_bytes(data[: len(data) // 2])
 
 
+def build_render_chinese(path: Path) -> None:
+    """M2 渲染样本：中文 TEXT/MTEXT + 标题栏关键项（渲染双产物/中文字体断言载体，docs/10 UT-REN）。"""
+    doc = ezdxf.new("R2018", setup=True)
+    msp = doc.modelspace()
+    doc.layers.add("标题栏", color=5)
+    doc.layers.add("标注", color=1)
+    doc.layers.add("轮廓", color=7)
+
+    # 轮廓（矩形 + 圆）
+    msp.add_line((0, 0), (120, 0), dxfattribs={"layer": "轮廓"})
+    msp.add_line((120, 0), (120, 60), dxfattribs={"layer": "轮廓"})
+    msp.add_line((120, 60), (0, 60), dxfattribs={"layer": "轮廓"})
+    msp.add_line((0, 60), (0, 0), dxfattribs={"layer": "轮廓"})
+    msp.add_circle((60, 30), radius=20, dxfattribs={"layer": "轮廓"})
+
+    # 中文标题栏
+    msp.add_text("压力机 总装图", dxfattribs={"layer": "标题栏", "height": 10}).set_placement((0, 70))
+    msp.add_text("图号 FL-001", dxfattribs={"layer": "标题栏", "height": 5}).set_placement((0, 62))
+    msp.add_text("材料 Q235", dxfattribs={"layer": "标题栏", "height": 5}).set_placement((60, 62))
+    msp.add_text("比例 1:2", dxfattribs={"layer": "标题栏", "height": 5}).set_placement((0, 57))
+
+    # 中文技术要求
+    mt = msp.add_mtext("技术要求：\\P1. 未注圆角 R2\\P2. 表面发黑处理",
+                       dxfattribs={"layer": "标注", "char_height": 4})
+    mt.set_location((0, -20))
+
+    # 尺寸标注
+    d = msp.add_linear_dim(base=(0, -40), p1=(0, 0), p2=(120, 0), dimstyle="EZDXF",
+                           dxfattribs={"layer": "标注"})
+    d.render()
+
+    doc.saveas(path)
+
+
 def build_all(force: bool = False) -> list[Path]:
     """生成全部样本（--force 覆盖已存在产物）。"""
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
@@ -148,6 +185,9 @@ def build_all(force: bool = False) -> list[Path]:
     corrupt = GENERATED_DIR / "corrupt.dxf"
     if force or not corrupt.exists():
         build_corrupt(corrupt, mech)
+    render_chinese = GENERATED_DIR / "render_chinese.dxf"
+    if force or not render_chinese.exists():
+        build_render_chinese(render_chinese)
     return sorted(GENERATED_DIR.glob("*.dxf"))
 
 
