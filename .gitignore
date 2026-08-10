@@ -1,0 +1,66 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# ===== 测试/工具缓存 =====
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ===== 密钥/凭据（禁入类别 1：密钥）=====
+*.env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*id_rsa*
+*id_ed25519*
+*.secret
+credentials*
+
+# ===== 大模型/重型二进制（禁入类别 2：大模型）=====
+*.gguf
+*.ggml
+*.safetensors
+*.bin
+models/
+*.onnx
+
+# ===== 向量库索引（禁入类别 3：向量库索引）=====
+*.index
+*.vec
+vector_db/
+chroma/
+faiss_index/
+
+# ===== 数据产物/可再生成文件（禁入类别 4：数据产物，判据=可再生成）=====
+# 注意：*.dwg / *.dxf / *.pdf 源样本（D9 用户提供）不在禁入范围，
+#       仅排除由 ODA/运行生成的产物目录与报告文件。
+output/
+logs/
+tmp/
+cache/
+*.log
+*.report.json
+*.report.json.sha256
+
+# ===== 编辑器/OS =====
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
