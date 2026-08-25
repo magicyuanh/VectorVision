@@ -6,6 +6,11 @@
 ## [Unreleased]
 
 ### Added
+- （暂无积压）
+
+## [0.3.0] - 2026-08-25
+
+### Added
 - **M2 路径 A 视觉理解**：`cadread analyze --mode vision` 产出 VisionReport（渲染 → MinerU OCR + qwen3-vl 语义，双子路独立降级）
 - `RenderAdapter`（`src/vv/adapters/render_adapter.py`）：ezdxf drawing add-on + matplotlib 同一 Figure 双导出 PNG+PDF（docs/10 D-M2/D-M3）；只渲 ModelSpace（多布局 P2 预留）
 - `VisionAdapter` 实现（`src/vv/adapters/vision_adapter.py`）：`understand(png_path, pdf_path, question)` / `extract_annotations(pdf_path)` / `check_health()`；MinerU 默认 `POST /parse`（服务端 pdf_path，`mineru.use_upload=true` 切 `/parse_upload`）；Ollama `/api/generate` retry_max=2 指数退避
@@ -16,6 +21,9 @@
 - matplotlib>=3.8 升为核心 dependencies（D-M11）；render extra 保留兼容名
 - 测试：UT-REN-01~05 / UT-VIS-10~14 / UT-SVC-07~09 / IT-09,10 / REAL-19~22（真连冒烟）
 - `cadread analyze --output PATH`：分析结果 JSON 落盘（UTF-8 无 BOM、ensure_ascii=False、indent=2、LF；目录不存在自动创建）；`--quiet` 时 stdout 仅输出产物路径（供脚本取路径）。DXF 输入直通 `VectorService`（跳过 ODA 转换）；DWG 输入 ODA 不可用时报 `CADREAD_EXIT=2`。完整 DrawingReport/schemaVersion/manifest 仍为 M3 范围（docs/06 §2.2）
+
+### Changed
+- 版本 0.2.0 → 0.3.0（M2 视觉理解 + analyze --output，语义化版本 MINOR 升级；docs/04 §6.1 版本四路同步）
 
 ## [0.2.0] - 2026-08-10
 
