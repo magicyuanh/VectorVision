@@ -7,7 +7,14 @@ from __future__ import annotations
 
 import os
 
-from vv.config import DEFAULT_ODA_EXE, DEFAULT_TMP_DIR, OdaConfig, ServiceConfig
+from vv.config import (
+    DEFAULT_ODA_EXE,
+    DEFAULT_TMP_DIR,
+    CrossCheckConfig,
+    FusionConfig,
+    OdaConfig,
+    ServiceConfig,
+)
 from vv.constants import SCHEMA_VERSION
 from vv.exceptions import (
     CadReadError,
@@ -49,8 +56,8 @@ def test_conversion_error_carries_errors_list() -> None:
 
 
 def test_schema_version_decoupled() -> None:
-    """SCHEMA_VERSION 与包版本解耦（UT-VER-03）。"""
-    assert SCHEMA_VERSION == "1.0.0"
+    """SCHEMA_VERSION 与包版本解耦（UT-VER-03；M3 升 2.0.0，docs/11 D-M19/R18）。"""
+    assert SCHEMA_VERSION == "2.0.0"
 
 
 def test_oda_config_defaults() -> None:
@@ -84,3 +91,28 @@ def test_service_config_custom_tmp_dir() -> None:
     expanded = cfg.expanded_tmp_dir()
     assert "%TEMP%" not in expanded
     assert expanded.endswith(("vv-tmp", "vv-tmp\\"))
+
+
+def test_cross_check_config_defaults() -> None:
+    """CrossCheckConfig 默认值（docs/11 §3.2 D-M25：abs_tolerance=0.01 替代 rel_tolerance=0.02）。"""
+    cfg = CrossCheckConfig()
+    assert cfg.enabled is True
+    assert cfg.abs_tolerance == 0.01
+    assert cfg.dimension_only is True
+
+
+def test_fusion_config_defaults() -> None:
+    """FusionConfig 默认值（含嵌套 CrossCheckConfig）。"""
+    cfg = FusionConfig()
+    assert cfg.cross_check.enabled is True
+    assert cfg.cross_check.abs_tolerance == 0.01
+    assert cfg.cross_check.dimension_only is True
+
+
+def test_cross_check_config_custom() -> None:
+    """CrossCheckConfig 可自定义容差（容差边界测试 UT-FS-14 依赖）。"""
+    cfg = CrossCheckConfig(enabled=False, abs_tolerance=0.5, dimension_only=False)
+    assert cfg.enabled is False
+    assert cfg.abs_tolerance == 0.5
+    assert cfg.dimension_only is False
+    assert FusionConfig(cross_check=cfg).cross_check.abs_tolerance == 0.5

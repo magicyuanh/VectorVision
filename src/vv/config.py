@@ -93,3 +93,21 @@ class VisionConfig(BaseModel):
     render: RenderConfig = Field(default_factory=RenderConfig)
     mineru: MinerUConfig = Field(default_factory=MinerUConfig)
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
+
+
+class CrossCheckConfig(BaseModel):
+    """交叉校验配置（docs/11 §3.2 D-M25，M3 新增；对齐 06 §6.2 crosscheck.* 键）。
+
+    M3 口径修订（D-M14/R20）：`rel_tolerance=0.02` 废止，改用 `abs_tolerance=0.01`
+    （F3-3 口径 abs≤0.01 判一致）；07 §3.4 交叉一致率口径同步修订。
+    """
+
+    enabled: bool = True  # 交叉校验开关（06 §6.2 crosscheck.enabled）
+    abs_tolerance: float = 0.01  # 绝对容差（F3-3 口径 abs≤0.01；D-M14）
+    dimension_only: bool = True  # P0 仅校验尺寸数值（text 校验 P1 开）
+
+
+class FusionConfig(BaseModel):
+    """融合配置（docs/11 §3.2 D-M25，M3 新增；FusionService 构造默认实例）。"""
+
+    cross_check: CrossCheckConfig = Field(default_factory=CrossCheckConfig)

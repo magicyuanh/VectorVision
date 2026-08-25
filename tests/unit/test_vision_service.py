@@ -214,3 +214,35 @@ def test_vision_report_camelcase_serialization(samples: Path) -> None:
     assert '"summary"' in raw
     assert "title_block" not in raw
     assert "latency_ms" not in raw
+
+
+@pytest.mark.parametrize(
+    ("answer_text", "expect_nonempty", "expect_substr"),
+    [
+        # 纯 JSON 回答 → 字段组合摘要，非 1 字符（C-3，UT-SVC-10）
+        ('{"drawingType": "零件图", "title": "法兰盘", "材料": "Q235"}', True, "零件图"),
+        ('{"图名": "压力机总装图", "图号": "FL-001"}', True, "压力机总装图"),
+        # JSON 但无可用字段 → 占位文案（非空，不退化 1 字符）
+        ('{"ok": true, "data": []}', True, "模型返回 JSON"),
+        # 非 JSON → 首句截断（M2 行为保持）
+        ("这是一张装配图，标题栏：图号 FL-001。", True, "这是一张装配图"),
+        # 空串 → 空
+        ("", False, ""),
+    ],
+)
+def test_ut_svc_10_summary_json_aware(
+    answer_text: str, expect_nonempty: bool, expect_substr: str
+) -> None:
+    """UT-SVC-10 summary JSON 感知（docs/11 D-M23/C-3）。
+
+    纯 JSON 回答 → 从 title/drawingType/图名/材料等字段组合摘要（≤200 字），
+    非 1 字符；非 JSON → 首句截断（M2 行为保持）；纯 JSON 无字段 → 占位文案。
+    """
+    summary = VisionService._make_summary(answer_text)
+    if expect_nonempty:
+        assert summary, "summary 不应为空"
+        assert len(summary) > 1, "summary 不应退化为 1 字符"
+        assert expect_substr in summary
+        assert len(summary) <= 200
+    else:
+        assert summary == ""

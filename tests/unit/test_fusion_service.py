@@ -1,0 +1,535 @@
+"""FusionService UT（M3 新增，docs/11 §9.2 UT-FS-10~23）。
+
+断言：DrawingReport 顶层结构 / auto 双路并行 / 交叉校验一致·冲突·容差边界·
+缺失三态·OCR 无数字短路 / 降级聚合 / 置信度公式与 level / 单路包装 /
+manifest 产物清单 / 图类型兜底 / _safe_get 透传。
+用 Fake 组件（不真连 HTTP/ODA）。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from vv.config import FusionConfig
+from vv.exceptions import OdaNotInstalledError
+from vv.models.fusion import CrossCheckSummary, Manifest
+from vv.models.report import DrawingReport, VectorReport, VisionReport
+from vv.models.vector import DimInfo, Point
+from vv.models.vision import Answer, TextSpan
+from vv.services.fusion_service import FusionService
+
+SAMPLES_DIR = Path(__file__).resolve().parents[1] / "samples" / "generated"
+
+
+class FakeVector:
+    """假 VectorService：可配置降级/延迟/异常。"""
+
+    def __init__(
+        self,
+        *,
+        dimensions: list[DimInfo] | None = None,
+        degraded: bool = False,
+        reason: str | None = None,
+        delay: float = 0.0,
+        raise_oda: bool = False,
+        raise_other: bool = False,
+    ) -> None:
+        self.dimensions = dimensions if dimensions is not None else []
+        self.degraded = degraded
+        self.reason = reason
+        self.delay = delay
+        self.raise_oda = raise_oda
+        self.raise_other = raise_other
+        self.calls: list[tuple[Path, Path | None]] = []
+        self.entered = 0
+        self.max_concurrent = 0
+
+    def analyze(self, dwg_path: Path, *, dxf_path: Path | None = None) -> VectorReport:
+        self.calls.append((dwg_path, dxf_path))
+        self.entered += 1
+        self.max_concurrent = max(self.max_concurrent, 1)
+        if self.raise_oda:
+            raise OdaNotInstalledError()
+        if self.raise_other:
+            raise RuntimeError("模拟 vector 路未预期异常")
+        if self.delay:
+            time.sleep(self.delay)
+        report = VectorReport(dimensions=self.dimensions)
+        if self.degraded:
+            report.degraded.degraded = True
+            report.degraded.reason = self.reason or "dxf_empty"
+            report.degraded.detail = "模拟矢量路降级"
+        return report
+
+
+class FakeVision:
+    """假 VisionService：可配置降级/annotations/answer/延迟/异常。"""
+
+    def __init__(
+        self,
+        *,
+        annotations: list[TextSpan] | None = None,
+        answer_text: str = "",
+        title_block: dict[str, str] | None = None,
+        degraded: bool = False,
+        reason: str | None = None,
+        delay: float = 0.0,
+        raise_oda: bool = False,
+        raise_other: bool = False,
+    ) -> None:
+        self.annotations = annotations if annotations is not None else []
+        self.answer_text = answer_text
+        self.title_block = title_block if title_block is not None else {}
+        self.degraded = degraded
+        self.reason = reason
+        self.delay = delay
+        self.raise_oda = raise_oda
+        self.raise_other = raise_other
+        self.calls: list[tuple[Path, Path | None]] = []
+        self.entered = 0
+        self.max_concurrent = 0
+
+    def analyze(self, dwg_path: Path, *, dxf_path: Path | None = None) -> VisionReport:
+        self.calls.append((dwg_path, dxf_path))
+        self.entered += 1
+        self.max_concurrent = max(self.max_concurrent, 1)
+        if self.raise_oda:
+            raise OdaNotInstalledError()
+        if self.raise_other:
+            raise RuntimeError("模拟 vision 路未预期异常")
+        if self.delay:
+            time.sleep(self.delay)
+        report = VisionReport(
+            annotations=self.annotations,
+            answer=Answer(
+                question="q",
+                text=self.answer_text,
+                title_block=self.title_block,
+                model="qwen3-vl:30b",
+            ),
+        )
+        if self.degraded:
+            report.degraded.degraded = True
+            report.degraded.reason = self.reason or "mineru_unavailable"
+            report.degraded.detail = "模拟视觉路降级"
+        return report
+
+
+def _dim(measurement: float, handle: str = "AB") -> DimInfo:
+    return DimInfo(
+        measurement=measurement,
+        dim_text="<>",
+        dim_type="linear",
+        def_point=Point(x=0, y=0),
+        layer="尺寸",
+        handle=handle,
+    )
+
+
+def _ocr(text: str) -> TextSpan:
+    return TextSpan(text=text, page=1, source="vision_ocr")
+
+
+def _dwg() -> Path:
+    """可用的 DXF 样本（meta 计算用真实文件）。"""
+    return SAMPLES_DIR / "mech_part.dxf"
+
+
+def _service(
+    vision: FakeVision | None = None,
+    vector: FakeVector | None = None,
+    config: FusionConfig | None = None,
+) -> FusionService:
+    return FusionService(
+        vision=vision if vision is not None else FakeVision(),
+        vector=vector if vector is not None else FakeVector(),
+        config=config if config is not None else FusionConfig(),
+    )
+
+
+def test_ut_fs_10_drawing_report_top_structure() -> None:
+    """UT-FS-10 DrawingReport 顶层结构：schemaVersion/meta/mode/manifest/
+    degraded/drawingType/vision/vector/fusion 齐全；camelCase。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("67")], answer_text="这是一张零件图"),
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+    )
+    report = svc.analyze(_dwg(), mode="auto", output_dir=_dwg().parent)
+    assert isinstance(report, DrawingReport)
+    raw = report.model_dump_json(by_alias=True, indent=2)
+    data = json.loads(raw)
+    for key in (
+        "schemaVersion",
+        "meta",
+        "mode",
+        "manifest",
+        "degraded",
+        "drawingType",
+        "vision",
+        "vector",
+        "fusion",
+    ):
+        assert key in data, f"顶层键缺失: {key}"
+    assert data["schemaVersion"] == "2.0.0"
+    assert data["mode"] == "auto"
+    assert data["meta"]["sha256"]
+    assert "schema_version" not in raw
+    assert "drawing_type" not in raw
+
+
+def test_ut_fs_11_auto_both_parallel() -> None:
+    """UT-FS-11 auto 双路并行：两 Service 均被调；并行（慢路 0.3s 总耗时 < 0.5s）。"""
+    vision = FakeVision(annotations=[_ocr("67")], answer_text="零件图", delay=0.3)
+    vector = FakeVector(dimensions=[_dim(67.0)], delay=0.3)
+    svc = _service(vision=vision, vector=vector)
+    start = time.monotonic()
+    report = svc.analyze(_dwg(), mode="auto")
+    elapsed = time.monotonic() - start
+    assert vision.calls and vector.calls  # 两 Service 均被调
+    assert elapsed < 0.55, f"双路应并行（{elapsed:.3f}s 接近单路 0.3s）"
+    assert report.fusion is not None
+
+
+def test_ut_fs_12_cross_validate_consistent() -> None:
+    """UT-FS-12 交叉校验一致：OCR 数字=measurement → summary.matched 递增；不入 crossCheck 表。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("67"), _ocr("30")]),
+        vector=FakeVector(dimensions=[_dim(67.0, "A1"), _dim(30.0, "A2")]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.summary.matched == 2
+    assert report.fusion.summary.missing == 0
+    assert report.fusion.summary.conflict == 0
+    assert report.fusion.summary.total == 2
+    assert report.fusion.cross_check == []  # 一致项不入表
+    assert any("2 项尺寸数值交叉一致" in n for n in report.fusion.notes)
+
+
+def test_ut_fs_13_cross_validate_conflict() -> None:
+    """UT-FS-13 交叉校验冲突：OCR 12.5 vs DXF 12.8 → needs_review 含两源值+delta+message。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("12.5")]),
+        vector=FakeVector(dimensions=[_dim(12.8, "B1")]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.summary.conflict == 1
+    assert report.fusion.summary.matched == 0
+    item = report.fusion.cross_check[0]
+    assert item.status == "needs_review"
+    assert item.key == "dim:handle=B1"
+    assert item.vision_value == "12.5"
+    assert item.vector_value == 12.8
+    assert item.delta is not None and abs(item.delta - (-0.3)) < 1e-9
+    assert "12.5" in item.message and "12.8" in item.message
+
+
+def test_ut_fs_14_tolerance_boundary() -> None:
+    """UT-FS-14 容差边界：abs=0.01 判一致；0.011 判冲突（D-M14 abs≤0.01）。"""
+    # abs=0.01 → 一致
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("67.01")]),
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.summary.matched == 1
+    assert report.fusion.summary.conflict == 0
+    # abs=0.011 → 冲突
+    svc2 = _service(
+        vision=FakeVision(annotations=[_ocr("67.011")]),
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+    )
+    report2 = svc2.analyze(_dwg(), mode="auto")
+    assert report2.fusion is not None
+    assert report2.fusion.summary.conflict == 1
+    assert report2.fusion.cross_check[0].status == "needs_review"
+
+
+def test_ut_fs_15_missing_three_states() -> None:
+    """UT-FS-15 缺失三态：vector 有尺寸 OCR 无 → vector_only；OCR 有数字 vector 无 → vision_only。"""
+    # vector_only：DXF 有尺寸、OCR 无对应数字（OCR 有其它数字但全部被配对）
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("30")]),
+        vector=FakeVector(dimensions=[_dim(30.0, "A1"), _dim(99.0, "A2")]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    statuses = {item.key: item.status for item in report.fusion.cross_check}
+    assert statuses.get("dim:handle=A2") == "vector_only"
+    assert report.fusion.summary.missing == 1
+    # vision_only：OCR 有数字、vector 无对应尺寸（全部 dim 已配对后剩余）
+    svc2 = _service(
+        vision=FakeVision(annotations=[_ocr("30"), _ocr("5")]),
+        vector=FakeVector(dimensions=[_dim(30.0)]),
+    )
+    report2 = svc2.analyze(_dwg(), mode="auto")
+    assert report2.fusion is not None
+    vision_only_items = [
+        item for item in report2.fusion.cross_check if item.status == "vision_only"
+    ]
+    assert vision_only_items, "剩余 OCR 数字应为 vision_only"
+    assert vision_only_items[0].key.startswith("ocr:")
+    assert report2.fusion.summary.missing == 1
+
+
+def test_ut_fs_16_ocr_no_digit_short_circuit() -> None:
+    """UT-FS-16 OCR 无数字短路：annotations 空 → crossCheck=[] + notes 注明 + confidence 中性（C-1）。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("技术要求")]),  # 无数字
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.cross_check == []
+    assert report.fusion.summary.matched == 0
+    assert report.fusion.summary.total == 0
+    assert any("OCR 无数字可读" in n for n in report.fusion.notes)
+    assert report.fusion.confidence.overall == 0.5
+    assert report.fusion.confidence.level == "medium"
+
+
+def test_ut_fs_17_vision_degraded_skip_check() -> None:
+    """UT-FS-17 视觉路降级跳过校验：notes 注明 + fallbackMode=vector_only；vector 完整。"""
+    svc = _service(
+        vision=FakeVision(degraded=True, reason="mineru_unavailable"),
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.degraded.degraded is True
+    assert report.degraded.fallback_mode == "vector_only"
+    assert report.vector is not None and len(report.vector.dimensions) == 1
+    assert report.fusion is not None
+    assert report.fusion.cross_check == []
+    assert any("视觉路降级" in n for n in report.fusion.notes)
+    assert report.fusion.confidence.overall == 0.5
+
+
+def test_ut_fs_18_vector_degraded_skip_check() -> None:
+    """UT-FS-18 矢量路降级跳过校验：对称；fallbackMode=vision_only。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("67")], answer_text="零件图"),
+        vector=FakeVector(degraded=True, reason="dxf_empty"),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.degraded.degraded is True
+    assert report.degraded.fallback_mode == "vision_only"
+    assert report.vision is not None and report.vision.annotations
+    assert report.fusion is not None
+    assert any("矢量路降级" in n for n in report.fusion.notes)
+
+
+def test_ut_fs_19_both_degraded_aggregate() -> None:
+    """UT-FS-19 双路降级聚合：degraded=true + detail 聚合两路 + fallbackMode=null。"""
+    svc = _service(
+        vision=FakeVision(degraded=True, reason="mineru_unavailable"),
+        vector=FakeVector(degraded=True, reason="dxf_empty"),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.degraded.degraded is True
+    assert report.degraded.fallback_mode is None
+    assert report.degraded.detail and "模拟视觉路降级" in report.degraded.detail
+    assert "模拟矢量路降级" in report.degraded.detail
+    assert report.fusion is not None
+    assert any("双路均降级" in n for n in report.fusion.notes)
+    assert report.fusion.confidence.overall == 0.5
+
+
+@pytest.mark.parametrize(
+    ("matched", "conflict", "expected_overall", "expected_level"),
+    [
+        (9, 0, 1.0, "high"),
+        (4, 1, 0.9, "high"),
+        (3, 2, 0.8, "high"),
+        (1, 1, 0.75, "medium"),
+        (0, 2, 0.5, "medium"),
+    ],
+)
+def test_ut_fs_20_confidence_formula(
+    matched: int, conflict: int, expected_overall: float, expected_level: str
+) -> None:
+    """UT-FS-20 置信度公式与 level：0.5+0.5×一致比例；≥0.8 high / ≥0.5 medium / <0.5 low。
+
+    经 FusionService.analyze 全链路验证（构造 OCR/DXF 配对组合，读取 fusion.confidence）。
+    """
+    # 构造 matched+conflict 个 dimension，全部与 OCR 配对：前 matched 个一致，后 conflict 个冲突
+    annotations: list[TextSpan] = []
+    dimensions: list[DimInfo] = []
+    for i in range(matched):
+        v = 10.0 + i
+        annotations.append(_ocr(f"{v}"))
+        dimensions.append(_dim(v, f"M{i}"))
+    for i in range(conflict):
+        v = 100.0 + i
+        annotations.append(_ocr(f"{v}"))
+        dimensions.append(_dim(v + 0.5, f"C{i}"))  # 冲突：+0.5 > 0.01
+    svc = _service(
+        vision=FakeVision(annotations=annotations), vector=FakeVector(dimensions=dimensions)
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.summary.matched == matched
+    assert report.fusion.summary.conflict == conflict
+    conf = report.fusion.confidence
+    assert conf.overall == pytest.approx(expected_overall)
+    assert conf.level == expected_level
+    assert "双源" in conf.basis
+
+
+def test_ut_fs_21_single_mode_wrapping() -> None:
+    """UT-FS-21 单路模式包装：vision/vector 单路 → DrawingReport 对应块有值、另一块 null、fusion null。"""
+    # vision 单路
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("67")], answer_text="零件图"),
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+    )
+    report = svc.analyze(_dwg(), mode="vision")
+    assert report.vision is not None
+    assert report.vector is None
+    assert report.fusion is None
+    assert report.mode == "vision"
+    # vector 单路
+    report2 = svc.analyze(_dwg(), mode="vector")
+    assert report2.vector is not None
+    assert report2.vision is None
+    assert report2.fusion is None
+    assert report2.mode == "vector"
+
+
+def test_ut_fs_22_manifest_artifacts() -> None:
+    """UT-FS-22 manifest 产物清单：artifacts 含双路条目（source/count/note）。"""
+    svc = _service(
+        vision=FakeVision(
+            annotations=[_ocr("67"), _ocr("30")],
+            answer_text="零件图",
+            title_block={"图号": "FL-001"},
+        ),
+        vector=FakeVector(dimensions=[_dim(67.0), _dim(30.0)]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    manifest = report.manifest
+    assert isinstance(manifest, Manifest)
+    assert manifest.schema_version == "2.0.0"
+    assert manifest.generated_at
+    kinds = {a.kind for a in manifest.artifacts}
+    assert "source" in kinds
+    assert "vector_report" in kinds
+    assert "ocr_annotations" in kinds
+    assert "vision_answer" in kinds
+    assert "cross_check" in kinds
+    vector_artifact = next(a for a in manifest.artifacts if a.kind == "vector_report")
+    assert vector_artifact.count == 2
+    assert vector_artifact.source == "vector"
+
+
+@pytest.mark.parametrize(
+    ("answer_text", "expected"),
+    [
+        ('{"drawingType": "装配图", "title": "xxx"}', "装配图"),
+        ('{"图类型": "电气图"}', "电气图"),
+        ('{"type": "零件图"}', "零件图"),
+        ("这是一张装配图，主要结构……", "装配图"),
+        ("轴类零件，长 120mm", "轴类"),
+        ("没有明确类型标记的普通回答", "unknown"),
+        ("", "unknown"),
+    ],
+)
+def test_ut_fs_23_drawing_type_fallback(answer_text: str, expected: str) -> None:
+    """UT-FS-23 图类型兜底：JSON 字段/关键词匹配/"unknown" 三态（C-2，D-M23）。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("67")], answer_text=answer_text),
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.drawing_type == expected
+
+
+def test_safe_get_oda_raises() -> None:
+    """_safe_get：OdaNotInstalledError 透传（CLI 退出码 2，D-M24）。"""
+    svc = _service(vector=FakeVector(raise_oda=True), vision=FakeVision())
+    with pytest.raises(OdaNotInstalledError):
+        svc.analyze(_dwg(), mode="auto")
+
+
+def test_safe_get_other_exception_degrades() -> None:
+    """_safe_get：意外异常转降级（vector_service_unavailable / vision_service_unavailable，M3 新增 reason）。"""
+    # vector 路意外异常
+    svc = _service(vector=FakeVector(raise_other=True), vision=FakeVision())
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.vector is not None
+    assert report.vector.degraded.degraded is True
+    assert report.vector.degraded.reason == "vector_service_unavailable"
+    # vision 路意外异常
+    svc2 = _service(vector=FakeVector(), vision=FakeVision(raise_other=True))
+    report2 = svc2.analyze(_dwg(), mode="auto")
+    assert report2.vision is not None
+    assert report2.vision.degraded.degraded is True
+    assert report2.vision.degraded.reason == "vision_service_unavailable"
+
+
+def test_fusion_mode_equals_auto() -> None:
+    """D-M18/Q2：--mode fusion 与 auto 执行等价（mode 字段如实记录请求值）。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("67")], answer_text="零件图"),
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+    )
+    report = svc.analyze(_dwg(), mode="fusion")
+    assert report.mode == "fusion"
+    assert report.fusion is not None
+    assert report.fusion.summary.matched == 1
+    assert report.vision is not None and report.vector is not None
+
+
+def test_meta_file_relative_and_sha256() -> None:
+    """meta.file 相对输出目录 + sha256 有值 + include_absolute_path 控制 absolutePath。"""
+    svc = _service()
+    report = svc.analyze(_dwg(), mode="vector", output_dir=_dwg().parent)
+    assert report.meta.file == "mech_part.dxf"
+    assert report.meta.sha256
+    assert report.meta.absolute_path is None
+    report2 = svc.analyze(_dwg(), mode="vector", include_absolute_path=True)
+    assert report2.meta.absolute_path
+    assert report2.meta.file == "mech_part.dxf"  # 无 output_dir 时退化为文件名
+
+
+def test_unknown_mode_raises() -> None:
+    """未知模式 → ValueError。"""
+    svc = _service()
+    with pytest.raises(ValueError):
+        svc.analyze(_dwg(), mode="bogus")
+
+
+def test_cross_validate_direct_returns_tuple() -> None:
+    """_cross_validate 返回 (items, summary) 元组（docs/11 §1.1 签名）。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("67"), _ocr("12.5")]),
+        vector=FakeVector(dimensions=[_dim(67.0), _dim(12.8)]),
+    )
+    vision_report = svc.vision.analyze(_dwg(), dxf_path=_dwg())
+    vector_report = svc.vector.analyze(_dwg(), dxf_path=_dwg())
+    items, summary = svc._cross_validate(vision_report, vector_report)
+    assert isinstance(items, list)
+    assert isinstance(summary, CrossCheckSummary)
+    assert summary.matched == 1
+    assert summary.conflict == 1
+
+
+def test_cross_check_disabled() -> None:
+    """crosscheck.enabled=false → 跳过交叉校验，notes 注明（docs/11 D-M25 配置语义）。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("67")], answer_text="零件图"),
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+        config=FusionConfig(
+            cross_check=FusionConfig().cross_check.model_copy(update={"enabled": False})
+        ),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.cross_check == []
+    assert any("交叉校验已关闭" in n for n in report.fusion.notes)
+    assert report.fusion.confidence.overall == 0.5

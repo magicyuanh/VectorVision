@@ -53,7 +53,9 @@ credentials*
 *.ggml
 *.safetensors
 *.bin
-models/
+# 仅忽略仓库根 models/（大模型权重目录），不误伤 src/vv/models/（Python 包源码）。
+# 历史教训：原 `models/` 无锚定会匹配任意层级，导致 src/vv/models/ 从未入库。
+/models/
 *.onnx
 
 # ===== 向量库索引（禁入类别 3：向量库索引）=====

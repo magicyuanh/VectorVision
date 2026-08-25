@@ -35,6 +35,9 @@ _REASON_MINERU_UNAVAILABLE = "mineru_unavailable"
 _REASON_OLLAMA_UNAVAILABLE = "ollama_unavailable"
 _REASON_VISION_SERVICE_UNAVAILABLE = "vision_service_unavailable"
 
+# summary JSON 感知字段候选（C-3 修复，docs/11 D-M23）：模型 JSON 回答的标题栏键。
+_SUMMARY_JSON_FIELDS = ("title", "drawingType", "图名", "标题", "材料", "图号", "drawing_type")
+
 
 class VisionService:
     """视觉理解编排（路径 A）。"""
@@ -214,10 +217,36 @@ class VisionService:
 
     @staticmethod
     def _make_summary(answer_text: str, max_chars: int = 200) -> str:
-        """summary = answer.text 首句截断 ≤200 字（Q5 架构师自裁，docs/10 §8 Q5）。"""
+        """summary = answer.text 摘要（≤200 字）。
+
+        M3 改进（docs/11 D-M23/C-3）：JSON 感知——answer.text 含 `{...}` JSON 片段时，
+        从 title/drawingType/图名/材料等字段组合摘要，避免纯 JSON 回答退化为 1 字符；
+        非 JSON → 保持 M2 首句截断行为；纯 JSON 无可用字段 → 占位文案（非空）。
+        """
         if not answer_text:
             return ""
-        first_sentence = answer_text.split("。")[0].split("\n")[0].strip()
+        text = answer_text.strip()
+
+        # JSON 感知：尝试解析 answer.text 中的 `{...}` 片段（C-3）。
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            fragment = text[start : end + 1]
+            try:
+                import json
+
+                data = json.loads(fragment)
+            except (ValueError, TypeError):
+                data = None
+            if isinstance(data, dict):
+                fields = _SUMMARY_JSON_FIELDS
+                parts = [str(data[k]).strip() for k in fields if data.get(k)]
+                if parts:
+                    return "，".join(parts)[:max_chars]
+                return "（模型返回 JSON，未提取到可读字段）"[:max_chars]
+
+        # 非 JSON：首句截断（M2 行为保持）。
+        first_sentence = text.split("。")[0].split("\n")[0].strip()
         if not first_sentence:
-            first_sentence = answer_text.strip()
+            first_sentence = text
         return first_sentence[:max_chars]

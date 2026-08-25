@@ -112,7 +112,10 @@ def patch_adapters(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeOda, FakeRender
 def test_it_09_vision_mode_fake_pipeline(
     runner: CliRunner, tmp_path: Path, patch_adapters: tuple[FakeOda, FakeRender, FakeVision]
 ) -> None:
-    """IT-09 Fake 管线 vision 模式：仅 A 路；JSON vision 有值（camelCase）。"""
+    """IT-09 Fake 管线 vision 模式：仅 A 路；DrawingReport 顶层（D-M17）。
+
+    M3 修订：vision 单路 → DrawingReport（vision 有值、vector/fusion=null）。
+    """
     out = tmp_path / "out.json"
     result = runner.invoke(
         main,
@@ -120,24 +123,26 @@ def test_it_09_vision_mode_fake_pipeline(
     )
     assert result.exit_code == 0, result.output
     data = json.loads(out.read_text(encoding="utf-8"))
-    # VisionReport 顶层键（docs/10 §3.1）
-    assert "summary" in data
-    assert "answer" in data
-    assert "annotations" in data
-    assert "degraded" in data
-    assert data["degraded"]["degraded"] is False
-    assert data["answer"]["titleBlock"] == {"图号": "FL-001"}
-    assert data["annotations"][0]["source"] == "vision_ocr"
+    # DrawingReport 顶层键（docs/11 §1.4）
+    assert data["schemaVersion"] == "2.0.0"
+    assert data["mode"] == "vision"
+    assert data["vision"]["summary"]
+    assert data["vision"]["answer"]["titleBlock"] == {"图号": "FL-001"}
+    assert data["vision"]["annotations"][0]["source"] == "vision_ocr"
+    assert data["vision"]["degraded"]["degraded"] is False
+    assert data["vector"] is None
+    assert data["fusion"] is None
     # camelCase 无 snake_case 泄漏
     text = out.read_text(encoding="utf-8")
     assert "title_block" not in text
     assert "latency_ms" not in text
+    assert "drawing_type" not in text
 
 
 def test_it_10_vision_mode_degraded(
     runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """IT-10 Fake 管线视觉降级：视觉服务挂 → degraded 标记 + 退出码 0（非致命）。"""
+    """IT-10 Fake 管线视觉降级：视觉服务挂 → 顶层 degraded 标记 + 退出码 0（非致命，D-M24）。"""
     oda = FakeOda()
     render = FakeRender()
     vision = FakeVision(fail=True)
@@ -151,7 +156,7 @@ def test_it_10_vision_mode_degraded(
         main,
         ["analyze", str(SAMPLES_DIR / "mech_part.dxf"), "--mode", "vision", "--output", str(out)],
     )
-    assert result.exit_code == 0, result.output  # 非致命：JSON 含降级标记
+    assert result.exit_code == 0, result.output  # 非致命：JSON 含降级标记（单路降级 → 0）
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["degraded"]["degraded"] is True
     assert data["degraded"]["reason"] == "vision_service_unavailable"
