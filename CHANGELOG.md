@@ -6,7 +6,22 @@
 ## [Unreleased]
 
 ### Added
-- （暂无积压）
+- **M3 双路融合**：`FusionService`（`src/vv/services/fusion_service.py`）统一入口（D-M18）——auto/fusion 双路并行（`ThreadPoolExecutor(max_workers=2)`，D-M13）+ 交叉校验 + 置信度；vision/vector 单路直通
+- `DrawingReport` 顶层输出（D-M17/D-M19/D-M20）：所有模式统一（schemaVersion=2.0.0 + meta + mode + manifest + degraded + drawingType + vision/vector/fusion）；单路模式另一块 + fusion=null
+- `SCHEMA_VERSION` 1.0.0 → 2.0.0（D-M19，与包版本 0.3.0 解耦；DrawingReport 顶层 breaking 变更走 semver major）
+- 交叉校验（D-M14/D-M15）：OCR 数字 × DXF measurement 贪心最近值配对；`abs(delta) ≤ abs_tolerance`（默认 0.01，F3-3 口径；`rel_tolerance=0.02` 契约废止）判一致；三态 `CrossCheckSummary`（matched/missing/conflict，total 自动计算）；一致项不入表（05 §4.4.2）
+- **置信度公式定稿（D-M16，防口径漂移）**：`overall = 0.5 + 0.5 × matched / (matched + conflict)`；无配对/降级 → 0.5 中性；`level ≥0.8 high / ≥0.5 medium / <0.5 low`
+- `Manifest` 摘要级产物清单（D-M21：kind/source/count/note，不承诺中间文件路径）+ `degraded` 降级聚合（D-M20）+ `drawingType` 图类型结论（C-2 兜底，D-M23）
+- CLI `--mode` 4 值（auto/fusion/vision/vector，R19：auto≡fusion 执行等价）；`--output` 落盘 / 缺省 stdout JSON（docs/06 §2.4 stdout 纯净原则）
+- 退出码（D-M24/R22）：正常/单路降级 → 0；auto/fusion 双路均降级 → 1；ODA 不可用 → 2
+- 配置模型：`CrossCheckConfig`（enabled/abs_tolerance/dimension_only）+ `FusionConfig`（D-M25）
+- C-1 缓解（R26，不改渲染代码）：OCR 无数字短路 → `crossCheck=[]` + notes「尺寸核对以路径 B 为准」；C-3 修复：`VisionService._make_summary` JSON 感知
+- 测试：UT-FS-01~23（23）+ test_fusion_models（14）+ IT-11/12 + REAL-23~25 融合真连冒烟（tests/smoke/test_fusion_smoke.py）；pytest 全量 **151 个**通过；ruff/mypy strict 通过；零新增依赖
+
+### Changed
+- `rel_tolerance=0.02` → `abs_tolerance=0.01`（D-M14/R20，06 §6.5 / 07 §3.4 口径同步）
+- 单路模式输出从裸 VisionReport/VectorReport → 统一 DrawingReport 顶层（R21，M2 裸 VisionReport 被取代）
+- `.gitignore`：`models/` → `/models/`（原无锚定误伤 `src/vv/models/` Python 包源码，本次补提交 M1/M2 models 包）
 
 ## [0.3.0] - 2026-08-25
 
