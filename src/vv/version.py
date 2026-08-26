@@ -4,4 +4,4 @@
 改版本流程：只改 pyproject.toml（唯一主源）→ 同步本文件 → 重装/重建 dist-info → 跑守护断言。
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
