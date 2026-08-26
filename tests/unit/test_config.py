@@ -56,8 +56,8 @@ def test_conversion_error_carries_errors_list() -> None:
 
 
 def test_schema_version_decoupled() -> None:
-    """SCHEMA_VERSION 与包版本解耦（UT-VER-03；M3 升 2.0.0，docs/11 D-M19/R18）。"""
-    assert SCHEMA_VERSION == "2.0.0"
+    """SCHEMA_VERSION 与包版本解耦（UT-VER-03；M3 升 2.0.0，P1 Q4A 升 2.1.0，docs/13）。"""
+    assert SCHEMA_VERSION == "2.1.0"
 
 
 def test_oda_config_defaults() -> None:

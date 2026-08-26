@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "2.0.0",
+  "schemaVersion": "2.1.0",
   "samples": [
     {
       "path": "generated/mech_part.dxf",
@@ -12,7 +12,7 @@
         "blockNames": ["HOLE_M8"],
         "blockCount": 2,
         "textKinds": ["TEXT", "MTEXT"],
-        "fusion": {"ocrNumericTokensMin": 3, "matchedMin": 1}
+        "fusion": {"ocrNumericTokensMin": 3, "matchedMin": 1, "verdict": "consistent", "coverageMin": 0.5}
       },
       "source": "tests/samples/make_samples.py (程序化生成)"
     },
@@ -65,21 +65,21 @@
       "expected": {
         "textContains": ["压力机 总装图", "技术要求", "未注圆角", "图号 FL-001", "材料 Q235"],
         "render": {"png": true, "pdf": true},
-        "fusion": {"ocrNumericTokensMin": 1, "matchedMin": 1}
+        "fusion": {"ocrNumericTokensMin": 1, "matchedMin": 1, "verdict": "consistent", "coverageMin": 0.5}
       },
       "source": "tests/samples/make_samples.py (程序化生成)"
     },
     {
       "path": "real/轴.dwg",
       "type": "real",
-      "purpose": "真连核心样本：6 尺寸 measurement 逐条核对（F3-3）+ M2 视觉真连（REAL-19~21）+ M3 融合真连（REAL-23：6 尺寸 OCR 配对，交叉一致率高）",
+      "purpose": "真连核心样本：6 尺寸 measurement 逐条核对（F3-3）+ M2 视觉真连（REAL-19~21）+ M3 融合真连（REAL-23：C-1 短路 unverifiable 分支）",
       "expected": {
         "measurements": [67.0, 30.0, 30.0, 32.0, 24.5, 36.0],
         "vision": {"annotationsNonEmpty": true, "answerNonEmpty": true},
         "fusion": {
-          "ocrPairTarget": 6,
-          "consistencyRateMin": 0.95,
-          "note": "轴.dwg 6 尺寸 OCR 配对预期（D-M14 abs≤0.01 口径，F-M2）"
+          "verdict": "unverifiable",
+          "coverage": null,
+          "note": "轴.dwg C-1 短路（OCR 无可解析尺寸数字，图片引用已过滤）→ verdict=unverifiable、coverage=null（docs/13 §7.3）"
         }
       },
       "source": "用户提供，已确认内部测试可用"
@@ -87,7 +87,7 @@
     {
       "path": "real/压力机整机.dwg",
       "type": "real",
-      "purpose": "真连核心样本：18 尺寸 + 中文图层 + 布局≥2（F3-1/F3-3）+ INSERT 块引用 BOM 雏形（F3-4，已知局限：无装配 BOM 图）+ M2 视觉真连（多布局只渲 ModelSpace，Q3）+ M3 融合真连（REAL-24：18 尺寸交叉）",
+      "purpose": "真连核心样本：18 尺寸 + 中文图层 + 布局≥2（F3-1/F3-3）+ INSERT 块引用 BOM 雏形（F3-4，已知局限：无装配 BOM 图）+ M2 视觉真连（多布局只渲 ModelSpace，Q3）+ M3 融合真连（REAL-24：conflicted + 低覆盖率分支）",
       "expected": {
         "dimensionCount": 18,
         "layoutCountMin": 2,
@@ -95,8 +95,9 @@
         "blockRefCountMin": 1,
         "vision": {"annotationsNonEmpty": true, "answerNonEmpty": true, "knownLimitation": "只渲 ModelSpace"},
         "fusion": {
-          "ocrPairTarget": 18,
-          "note": "压力机整机 18 尺寸交叉；多布局 known limitation 标注（M2 Q3/R16）"
+          "verdict": "conflicted",
+          "coverageApprox": 0.111,
+          "note": "压力机整机 18 尺寸；C-1 表格过滤后真实尺寸数字参与配对 → 0/16/2 → coverage≈0.111、verdict=conflicted、level=low（docs/13 §7.3）"
         }
       },
       "source": "用户提供，已确认内部测试可用"

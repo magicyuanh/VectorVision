@@ -1,5 +1,5 @@
 """M3 融合模型：Confidence / CrossCheckItem / CrossCheckSummary / FusionResult /
-Artifact / Manifest（docs/11 §3.1，M3 实现）。
+Artifact / Manifest（docs/11 §3.1，M3 实现）+ P1 增量（docs/13，D-P2/D-P3/D-P4）。
 
 pydantic v2 + `CamelModel`（snake_case 字段 / camelCase JSON alias，05 §4.6）：
 `schema_version`→`schemaVersion`、`cross_check`→`crossCheck`、
@@ -11,6 +11,10 @@ pydantic v2 + `CamelModel`（snake_case 字段 / camelCase JSON alias，05 §4.6
 matched=consistent / missing=vision_only+vector_only / conflict=needs_review。
 置信度公式定稿（D-M16）：`overall = 0.5 + 0.5 × matched / (matched + conflict)`；
 无配对/降级 → 0.5 中性；level ≥0.8 high / ≥0.5 medium / <0.5 low。
+P1 增量（docs/13）：
+- CrossCheckSummary + `coverage: float | None` = (matched+conflict)/total；total=0 → None（D-P2/Q2A）
+- Confidence + `verdict: str` ∈ {consistent, conflicted, unverifiable}（D-P3/Q3A）
+- level 联动（D-P4/Q5A）：verdict=conflicted → level="low"（overall 公式不动）
 """
 
 from __future__ import annotations
@@ -22,11 +26,12 @@ from vv.models.common import CamelModel
 
 
 class Confidence(CamelModel):
-    """整体置信度（docs/05 §4.4.1 / docs/11 D-M16）。"""
+    """整体置信度（docs/05 §4.4.1 / docs/11 D-M16 / docs/13 D-P3/D-P4）。"""
 
     overall: float = 0.5  # 0~1 整体置信度（D-M16 公式）
-    level: str = "medium"  # high / medium / low（≥0.8 / ≥0.5 / <0.5）
-    basis: str = ""  # 计算依据说明（含一致/不一致计数）
+    level: str = "medium"  # high / medium / low（≥0.8 / ≥0.5 / <0.5；Q5A：verdict=conflicted → low）
+    basis: str = ""  # 计算依据说明（P1 增强：含一致/不一致计数 + 覆盖率）
+    verdict: str = "unverifiable"  # P1 新增：consistent / conflicted / unverifiable（D-P3）
 
 
 class CrossCheckItem(CamelModel):
@@ -46,21 +51,26 @@ class CrossCheckItem(CamelModel):
 
 
 class CrossCheckSummary(CamelModel):
-    """三态聚合（docs/11 D-M15：任务书「匹配/缺失/冲突」）。
+    """三态聚合（docs/11 D-M15：任务书「匹配/缺失/冲突」）+ coverage（docs/13 D-P2）。
 
     matched=consistent；missing=vision_only+vector_only；conflict=needs_review；
-    total = matched + missing + conflict（构造时自动计算，调用方无需手动维护）。
+    total = matched + missing + conflict（构造时自动计算，调用方无需手动维护）；
+    coverage = (matched + conflict) / total；total=0（C-1 短路）→ None。
     """
 
     matched: int = 0
     missing: int = 0
     conflict: int = 0
     total: int = 0
+    coverage: float | None = None  # P1 新增：(matched+conflict)/total；total=0 → None
 
     @model_validator(mode="after")
-    def _sync_total(self) -> CrossCheckSummary:
-        """保持 total = matched + missing + conflict。"""
+    def _sync_total_and_coverage(self) -> CrossCheckSummary:
+        """保持 total = matched + missing + conflict；coverage 派生（D-P2/Q2A）。"""
         self.total = self.matched + self.missing + self.conflict
+        self.coverage = (
+            (self.matched + self.conflict) / self.total if self.total > 0 else None
+        )
         return self
 
 

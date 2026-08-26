@@ -1,4 +1,4 @@
-"""M3 融合真连冒烟（docs/11 §9.2 REAL-23~25 / docs/07 §5.2）。
+"""M3 融合真连冒烟（docs/11 §9.2 REAL-23~25 / docs/07 §5.2）+ P1 语义收口（docs/13 §7.3）。
 
 真连链路：轴.dwg / 压力机整机.dwg → FusionService.analyze(mode="auto")
 → 双路并行（VectorService 精确提取 + VisionService 视觉理解）→ 交叉校验
@@ -8,9 +8,11 @@
 不可用则 pytest.skip 并如实标注（不给假绿，docs/10 §5 T05 硬性纪律）。
 ODA 缺失同样 skip（真连路径留给 QA 复验）。
 
-REAL-23 轴.dwg 融合三块齐全 + manifest；
-REAL-24 压力机整机.dwg 18 尺寸交叉校验（一致率口径 docs/07 §3.4）；
-REAL-25 视觉服务不可用降级（顶层 degraded + fallbackMode=vector_only）。
+P1（docs/13 Q3A/Q5A/Q2A）：
+REAL-23 轴.dwg → C-1 短路 → verdict=unverifiable + coverage=null（0.5 medium）；
+REAL-24 压力机整机.dwg → 表格过滤后真实尺寸数字参与配对 → verdict=conflicted +
+level=low（Q5A）+ coverage≈0.111；结合 F3-3 人工核对（DXF 全对）验证
+「0% 一致率 ≠ 图纸错误」的语义澄清。
 """
 
 from __future__ import annotations
@@ -139,8 +141,9 @@ def _build_service() -> FusionService:
 def test_real_fusion_shaft(services: tuple[bool, str], oda: OdaConverterAdapter) -> None:
     """REAL-23 真连：轴.dwg → 双路并行融合 → DrawingReport 三块齐全 + manifest。
 
-    QA 目检点（自动断言弱版）：报告非降级、三块齐全、manifest 含双路产物、
-    交叉校验 summary 三态、JSON 落盘。
+    P1（docs/13 §7.3 unverifiable 分支）：C-1 短路（OCR 无可解析尺寸数字，图片引用已过滤）
+    → crossCheck=[]、summary 0/0/0、coverage=null、verdict=unverifiable、0.5 medium、
+    notes「以路径 B 为准」。
     """
     shaft = _find_real(REAL_DIR / "轴.dwg")
     svc = _build_service()
@@ -152,8 +155,8 @@ def test_real_fusion_shaft(services: tuple[bool, str], oda: OdaConverterAdapter)
     assert report.vision is not None, "轴.dwg 视觉路应有 VisionReport"
     assert report.vector is not None, "轴.dwg 矢量路应有 VectorReport"
     assert report.fusion is not None, "轴.dwg 融合应有 FusionResult"
-    # 顶层结构（D-M19/D-M20/D-M21）
-    assert report.schema_version == "2.0.0"
+    # 顶层结构（D-M19/D-M20/D-M21 + P1 Q4A）
+    assert report.schema_version == "2.1.0"
     assert report.manifest.artifacts, "manifest 应有产物清单"
     kinds = {a.kind for a in report.manifest.artifacts}
     assert "vector_report" in kinds and "ocr_annotations" in kinds
@@ -161,9 +164,16 @@ def test_real_fusion_shaft(services: tuple[bool, str], oda: OdaConverterAdapter)
     assert len(report.vector.dimensions) == 6, (
         f"轴.dwg 应有 6 尺寸，实际 {len(report.vector.dimensions)}"
     )
-    # 交叉校验 summary 三态（D-M15）
+    # 交叉校验 summary 三态（D-M15）+ P1 语义（docs/13 §7.3 unverifiable 分支）
     summary = report.fusion.summary
     assert summary.total == summary.matched + summary.missing + summary.conflict
+    assert (summary.matched, summary.missing, summary.conflict, summary.total) == (0, 0, 0, 0)
+    assert summary.coverage is None, "轴.dwg C-1 短路 → coverage=null"
+    conf = report.fusion.confidence
+    assert conf.verdict == "unverifiable", "轴.dwg → verdict=unverifiable（C-1 短路）"
+    assert conf.overall == 0.5
+    assert conf.level == "medium"
+    assert any("以路径 B 为准" in n for n in report.fusion.notes)
     # JSON 落盘（冒烟收口）
     run = _tmp_run()
     out = run / "shaft.fusion.json"
@@ -173,13 +183,19 @@ def test_real_fusion_shaft(services: tuple[bool, str], oda: OdaConverterAdapter)
     data = json.loads(out.read_text(encoding="utf-8"))
     for key in ("schemaVersion", "meta", "mode", "manifest", "degraded", "drawingType", "vision", "vector", "fusion"):
         assert key in data, f"DrawingReport 顶层键缺失: {key}"
+    assert data["schemaVersion"] == "2.1.0"
+    assert data["fusion"]["summary"]["coverage"] is None
+    assert data["fusion"]["confidence"]["verdict"] == "unverifiable"
 
 
 def test_real_fusion_press(services: tuple[bool, str], oda: OdaConverterAdapter) -> None:
-    """REAL-24 真连：压力机整机.dwg → 18 尺寸双路融合 + 交叉一致率口径。
+    """REAL-24 真连：压力机整机.dwg → 18 尺寸双路融合 + P1 语义（conflicted + 低覆盖率）。
 
-    交叉一致率 = matched / (matched + conflict)（docs/07 §3.4）；
-    不一致项均带 needs_review + 两源值。
+    交叉一致率 = matched / (matched + conflict)（docs/07 §3.4 保持，Q1A）；
+    覆盖率 = (matched+conflict) / total（docs/13 Q2A）；
+    P1 预期（docs/13 §7.3）：summary 0/16/2、coverage≈0.111、verdict=conflicted、
+    level=low（Q5A）、basis 含「覆盖率 11.1%」；结合 F3-3 人工核对（DXF 全对）验证
+    「0% 一致率 ≠ 图纸错误」的语义澄清。
     已知局限（docs/10 §9.3 Q3）：多布局只渲 ModelSpace。
     """
     press = _find_real(REAL_DIR / "压力机整机.dwg")
@@ -199,17 +215,21 @@ def test_real_fusion_press(services: tuple[bool, str], oda: OdaConverterAdapter)
         if item.status == "needs_review":
             assert item.vision_value is not None and item.vector_value is not None
             assert item.message
-    # 一致率口径（OCR 有数字时才算；无数字短路 C-1 时跳过率断言）
     summary = report.fusion.summary
-    pairs = summary.matched + summary.conflict
-    if pairs > 0:
-        rate = summary.matched / pairs
-        if rate < 0.95:
-            # <95% 须人工逐条复核并作为 Known Issue 记录（docs/07 §3.4）
-            pytest.skip(
-                f"压力机整机.dwg 交叉一致率 {rate:.1%} < 95%，"
-                "按 docs/07 §3.4 须人工逐条复核（Known Issue 记录，不假绿）"
-            )
+    assert summary.total == 18
+    # P1 语义断言（docs/13 §7.3 conflicted + 低覆盖率分支）
+    if summary.conflict > 0:
+        assert report.fusion.confidence.verdict == "conflicted"
+        assert report.fusion.confidence.level == "low", "Q5A：verdict=conflicted → level=low"
+        assert "覆盖率" in report.fusion.confidence.basis
+    # coverage 口径（Q2A）：有配对时 ≈ 2/18（0/16/2 形态）；无配对（C-1）时为 null
+    if summary.total > 0 and summary.coverage is not None:
+        expected_coverage = (summary.matched + summary.conflict) / summary.total
+        assert summary.coverage == pytest.approx(expected_coverage)
+        if summary.matched == 0 and summary.missing == 16 and summary.conflict == 2:
+            assert summary.coverage == pytest.approx(2 / 18)
+    else:
+        assert summary.coverage is None
 
 
 def test_real_fusion_dxf_direct(services: tuple[bool, str], oda: OdaConverterAdapter) -> None:

@@ -176,7 +176,7 @@ def test_ut_fs_10_drawing_report_top_structure() -> None:
         "fusion",
     ):
         assert key in data, f"顶层键缺失: {key}"
-    assert data["schemaVersion"] == "2.0.0"
+    assert data["schemaVersion"] == "2.1.0"
     assert data["mode"] == "auto"
     assert data["meta"]["sha256"]
     assert "schema_version" not in raw
@@ -347,18 +347,20 @@ def test_ut_fs_19_both_degraded_aggregate() -> None:
     ("matched", "conflict", "expected_overall", "expected_level"),
     [
         (9, 0, 1.0, "high"),
-        (4, 1, 0.9, "high"),
-        (3, 2, 0.8, "high"),
-        (1, 1, 0.75, "medium"),
-        (0, 2, 0.5, "medium"),
+        (4, 1, 0.9, "low"),  # Q5A：conflict>0 → conflicted → level=low
+        (3, 2, 0.8, "low"),  # Q5A 联动（原 high → low）
+        (1, 1, 0.75, "low"),  # Q5A 联动（原 medium → low）
+        (0, 2, 0.5, "low"),  # Q5A 联动（原 medium → low；overall 公式不动）
     ],
 )
 def test_ut_fs_20_confidence_formula(
     matched: int, conflict: int, expected_overall: float, expected_level: str
 ) -> None:
-    """UT-FS-20 置信度公式与 level：0.5+0.5×一致比例；≥0.8 high / ≥0.5 medium / <0.5 low。
+    """UT-FS-20 置信度公式与 level：0.5+0.5×一致比例（公式不动）+ Q5A level 联动。
 
     经 FusionService.analyze 全链路验证（构造 OCR/DXF 配对组合，读取 fusion.confidence）。
+    P1（docs/13 D-P4/Q5A）：conflict>0 → verdict=conflicted → level 强制 "low"；
+    overall 仍按 D-M16 公式（断言不破坏原公式）。
     """
     # 构造 matched+conflict 个 dimension，全部与 OCR 配对：前 matched 个一致，后 conflict 个冲突
     annotations: list[TextSpan] = []
@@ -382,6 +384,8 @@ def test_ut_fs_20_confidence_formula(
     assert conf.overall == pytest.approx(expected_overall)
     assert conf.level == expected_level
     assert "双源" in conf.basis
+    # P1：verdict 语义正确（D-P3）
+    assert conf.verdict == ("conflicted" if conflict > 0 else "consistent")
 
 
 def test_ut_fs_21_single_mode_wrapping() -> None:
@@ -417,7 +421,7 @@ def test_ut_fs_22_manifest_artifacts() -> None:
     report = svc.analyze(_dwg(), mode="auto")
     manifest = report.manifest
     assert isinstance(manifest, Manifest)
-    assert manifest.schema_version == "2.0.0"
+    assert manifest.schema_version == "2.1.0"
     assert manifest.generated_at
     kinds = {a.kind for a in manifest.artifacts}
     assert "source" in kinds
@@ -639,3 +643,160 @@ def test_ut_fs_27_mixed_image_ref_and_real_text() -> None:
     assert report.fusion.summary.conflict == 0
     assert report.fusion.cross_check == []
     assert any("2 项尺寸数值交叉一致" in n for n in report.fusion.notes)
+
+
+def test_ut_fs_28_coverage_calculation() -> None:
+    """UT-FS-28 coverage 计算（docs/13 §7.2）：(matched+conflict)/total。
+
+    场景①：matched=6/missing=2/conflict=2 → coverage=8/10=0.8；
+    场景②：matched=0/missing=16/conflict=2 → coverage=2/18≈0.111（压力机整机形态）。
+    """
+    # 场景①：6 一致 2 缺失 2 冲突（共 10 项）
+    annotations: list[TextSpan] = []
+    dimensions: list[DimInfo] = []
+    for i in range(6):
+        v = 10.0 + i
+        annotations.append(_ocr(f"{v}"))
+        dimensions.append(_dim(v, f"M{i}"))
+    for i in range(2):
+        v = 100.0 + i
+        annotations.append(_ocr(f"{v}"))
+        dimensions.append(_dim(v + 0.5, f"C{i}"))  # 冲突 +0.5
+    # 2 个 vector-only 缺失（OCR 无对应数字）
+    for i in range(2):
+        dimensions.append(_dim(500.0 + i, f"V{i}"))
+    svc = _service(
+        vision=FakeVision(annotations=annotations), vector=FakeVector(dimensions=dimensions)
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    summary = report.fusion.summary
+    assert summary.matched == 6
+    assert summary.missing == 2
+    assert summary.conflict == 2
+    assert summary.total == 10
+    assert summary.coverage == pytest.approx(0.8)
+    assert report.fusion.confidence.verdict == "conflicted"
+
+    # 场景②：0 一致 16 缺失 2 冲突（18 项，压力机整机形态）→ coverage=2/18≈0.111
+    svc2 = _service(
+        vision=FakeVision(annotations=[_ocr("12.5")]),
+        vector=FakeVector(
+            dimensions=[_dim(12.8, "C0")]
+            + [_dim(1000.0 + i, f"V{i}") for i in range(16)]
+            + [_dim(0.1 + i, f"X{i}") for i in range(1)]
+        ),
+    )
+    # OCR 只有一个数字 12.5，与 12.8 冲突；其余 17 项 vector_only
+    report2 = svc2.analyze(_dwg(), mode="auto")
+    assert report2.fusion is not None
+    s2 = report2.fusion.summary
+    assert s2.matched == 0
+    assert s2.missing == 17
+    assert s2.conflict == 1
+    assert s2.total == 18
+    assert s2.coverage == pytest.approx(1 / 18)
+
+    # 直接用模型层验证 0/16/2 → 0.111（同 docs/13 §7.2 数字）
+    s3 = CrossCheckSummary(matched=0, missing=16, conflict=2)
+    assert s3.total == 18
+    assert s3.coverage == pytest.approx(2 / 18)
+
+
+def test_ut_fs_29_verdict_consistent() -> None:
+    """UT-FS-29 verdict=consistent：pairs>0 且 conflict=0 → consistent；level 按公式（high/medium）。"""
+    # 全一致 → overall=1.0 high + consistent
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("67"), _ocr("30")]),
+        vector=FakeVector(dimensions=[_dim(67.0, "A1"), _dim(30.0, "A2")]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    conf = report.fusion.confidence
+    assert conf.verdict == "consistent"
+    assert conf.level == "high"
+    assert conf.overall == pytest.approx(1.0)
+    assert report.fusion.summary.coverage == pytest.approx(1.0)
+
+
+def test_ut_fs_30_verdict_conflicted() -> None:
+    """UT-FS-30 verdict=conflicted：matched=0/conflict=2 → conflicted + level=low（Q5A）+ basis 含覆盖率。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("12.5"), _ocr("30.5")]),
+        vector=FakeVector(dimensions=[_dim(12.8, "B1"), _dim(30.0, "B2")]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    summary = report.fusion.summary
+    assert summary.matched == 0
+    assert summary.conflict == 2
+    conf = report.fusion.confidence
+    assert conf.verdict == "conflicted"
+    # Q5A：level 联动 low（overall 公式不动 = 0.5）
+    assert conf.level == "low"
+    assert conf.overall == pytest.approx(0.5)
+    # basis 含覆盖率（D-P5）
+    assert "覆盖率" in conf.basis
+    assert "可配对" in conf.basis
+
+
+def test_ut_fs_31_verdict_unverifiable_no_pairs() -> None:
+    """UT-FS-31 verdict=unverifiable（无配对）：C-1 短路 0/0/0 → unverifiable + coverage=null + 0.5 medium + notes。"""
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr("技术要求")]),  # 无数字 → C-1 短路
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.cross_check == []
+    summary = report.fusion.summary
+    assert (summary.matched, summary.missing, summary.conflict, summary.total) == (0, 0, 0, 0)
+    assert summary.coverage is None
+    conf = report.fusion.confidence
+    assert conf.verdict == "unverifiable"
+    assert conf.overall == 0.5
+    assert conf.level == "medium"
+    assert any("OCR 无数字可读" in n for n in report.fusion.notes)
+    assert any("以路径 B 为准" in n for n in report.fusion.notes)
+    # O8 序列化：coverage 输出 null 不省略键
+    data = json.loads(report.model_dump_json(by_alias=True))
+    assert data["fusion"]["summary"]["coverage"] is None
+    assert "coverage" in data["fusion"]["summary"]
+
+
+def test_ut_fs_32_verdict_unverifiable_degraded() -> None:
+    """UT-FS-32 verdict=unverifiable（降级）：单路降级 → unverifiable + basis=降级说明。"""
+    svc = _service(
+        vision=FakeVision(degraded=True, reason="mineru_unavailable"),
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    conf = report.fusion.confidence
+    assert conf.verdict == "unverifiable"
+    assert conf.overall == 0.5
+    assert conf.level == "medium"
+    assert "视觉路降级" in conf.basis
+    # 校验关闭同样 unverifiable
+    svc2 = _service(
+        vision=FakeVision(annotations=[_ocr("67")]),
+        vector=FakeVector(dimensions=[_dim(67.0)]),
+        config=FusionConfig(
+            cross_check=FusionConfig().cross_check.model_copy(update={"enabled": False})
+        ),
+    )
+    report2 = svc2.analyze(_dwg(), mode="auto")
+    assert report2.fusion is not None
+    assert report2.fusion.confidence.verdict == "unverifiable"
+    assert "交叉校验已关闭" in report2.fusion.confidence.basis
+
+
+def test_ut_fs_33_coverage_null_total_zero() -> None:
+    """UT-FS-33 coverage=null（total=0）：序列化 null 不省略键（O8，docs/13 §7.2）。"""
+    summary = CrossCheckSummary()
+    assert summary.total == 0
+    assert summary.coverage is None
+    raw = summary.model_dump_json(by_alias=True)
+    data = json.loads(raw)
+    assert "coverage" in data and data["coverage"] is None
+    assert "total" in data and data["total"] == 0

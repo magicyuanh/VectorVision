@@ -123,8 +123,8 @@ def test_it_09_vision_mode_fake_pipeline(
     )
     assert result.exit_code == 0, result.output
     data = json.loads(out.read_text(encoding="utf-8"))
-    # DrawingReport 顶层键（docs/11 §1.4）
-    assert data["schemaVersion"] == "2.0.0"
+    # DrawingReport 顶层键（docs/11 §1.4 + P1 Q4A schemaVersion 2.1.0）
+    assert data["schemaVersion"] == "2.1.0"
     assert data["mode"] == "vision"
     assert data["vision"]["summary"]
     assert data["vision"]["answer"]["titleBlock"] == {"图号": "FL-001"}

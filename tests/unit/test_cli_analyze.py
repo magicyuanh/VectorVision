@@ -111,7 +111,7 @@ def test_analyze_output_writes_json_file(runner: CliRunner, tmp_path: Path) -> N
     assert out.is_file()
     data = json.loads(out.read_text(encoding="utf-8"))
     _top_level_keys(data)
-    assert data["schemaVersion"] == "2.0.0"
+    assert data["schemaVersion"] == "2.1.0"
     assert data["mode"] == "auto"
     # 双路融合：auto 默认（FusionService 内 VectorService 真连自产 DXF）
     assert data["vector"]["entityStats"] is not None
@@ -182,7 +182,7 @@ def test_analyze_without_output_prints_json_stdout(runner: CliRunner) -> None:
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     _top_level_keys(data)
-    assert data["schemaVersion"] == "2.0.0"
+    assert data["schemaVersion"] == "2.1.0"
 
 
 def test_analyze_output_overwrites_existing(runner: CliRunner, tmp_path: Path) -> None:
@@ -278,7 +278,7 @@ def test_analyze_manifest_structure(runner: CliRunner, tmp_path: Path) -> None:
     )
     assert result.exit_code == 0, result.output
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["manifest"]["schemaVersion"] == "2.0.0"
+    assert data["manifest"]["schemaVersion"] == "2.1.0"
     assert data["manifest"]["generatedAt"]
     assert data["manifest"]["artifacts"]
     kinds = {a["kind"] for a in data["manifest"]["artifacts"]}

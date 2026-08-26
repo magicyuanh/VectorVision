@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from vv.config import FusionConfig
 from vv.models.report import DrawingReport
 from vv.models.vector import DimInfo, Point
@@ -83,7 +85,11 @@ def _dwg() -> Path:
 
 
 def test_it_11_auto_end_to_end_json(tmp_path: Path) -> None:
-    """IT-11 Fake 管线 auto 端到端：DrawingReport JSON 落盘；三块 + manifest 结构正确。"""
+    """IT-11 Fake 管线 auto 端到端：DrawingReport JSON 落盘；三块 + manifest 结构正确。
+
+    P1（docs/13）：断言补 coverage/verdict 字段（schemaVersion=2.1.0、summary.coverage、
+    confidence.verdict=consistent）。
+    """
     svc = FusionService(
         vision=FakeVisionService(annotations=[_ocr("67"), _ocr("30")], answer_text="零件图"),
         vector=FakeVectorService(dimensions=[_dim(67.0, "A1"), _dim(30.0, "A2")]),
@@ -91,20 +97,24 @@ def test_it_11_auto_end_to_end_json(tmp_path: Path) -> None:
     )
     report = svc.analyze(_dwg(), mode="auto", output_dir=tmp_path)
     assert isinstance(report, DrawingReport)
-    assert report.schema_version == "2.0.0"
+    assert report.schema_version == "2.1.0"
     assert report.fusion is not None
     assert report.fusion.summary.matched == 2
+    assert report.fusion.summary.coverage == pytest.approx(1.0)
+    assert report.fusion.confidence.verdict == "consistent"
     assert report.fusion.cross_check == []
     assert report.drawing_type == "零件图"
 
     out = tmp_path / "report.json"
     out.write_text(report.model_dump_json(by_alias=True, indent=2), encoding="utf-8", newline="\n")
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["schemaVersion"] == "2.0.0"
+    assert data["schemaVersion"] == "2.1.0"
     assert data["mode"] == "auto"
     assert data["vision"]["annotations"][0]["source"] == "vision_ocr"
     assert data["vector"]["dimensions"][0]["measurement"] == 67.0
     assert data["fusion"]["summary"]["matched"] == 2
+    assert data["fusion"]["summary"]["coverage"] == pytest.approx(1.0)
+    assert data["fusion"]["confidence"]["verdict"] == "consistent"
     assert data["manifest"]["artifacts"]
     assert data["drawingType"] == "零件图"
     assert data["meta"]["file"]  # 相对路径
@@ -112,7 +122,7 @@ def test_it_11_auto_end_to_end_json(tmp_path: Path) -> None:
 
 
 def test_it_12_dual_degraded_report() -> None:
-    """IT-12 双路降级：DrawingReport 双降级标记 + fusion.notes 注明 + 置信度中性。"""
+    """IT-12 双路降级：DrawingReport 双降级标记 + fusion.notes 注明 + 置信度中性 + verdict=unverifiable。"""
     svc = FusionService(
         vision=FakeVisionService(degraded=True),
         vector=FakeVectorService(degraded=True),
@@ -124,6 +134,8 @@ def test_it_12_dual_degraded_report() -> None:
     assert report.fusion is not None
     assert any("双路均降级" in n for n in report.fusion.notes)
     assert report.fusion.confidence.overall == 0.5
+    assert report.fusion.confidence.verdict == "unverifiable"  # P1 D-P3
+    assert report.fusion.summary.coverage is None  # P1 D-P2：无配对 → null
     assert report.fusion.cross_check == []
 
 

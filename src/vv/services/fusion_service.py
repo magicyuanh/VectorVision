@@ -1,4 +1,4 @@
-"""FusionService：双路融合 + 交叉校验（M3 实现，docs/11 §1.1~1.5 / docs/06 §4.3）。
+"""FusionService：双路融合 + 交叉校验（M3 实现，docs/11 §1.1~1.5 / docs/06 §4.3）+ P1（docs/13）。
 
 **统一入口（D-M18）**：CLI 所有模式（auto/fusion/vision/vector）只调
 `FusionService.analyze(mode=...)`；auto/fusion 双路并行 + 交叉校验，
@@ -13,9 +13,13 @@ DXF measurement 贪心最近值配对；`abs(delta) <= abs_tolerance`（默认 0
 三态 CrossCheckSummary（matched/missing/conflict），missing 含 vision_only+vector_only
 （信息项非警告）、conflict=needs_review（两源值+delta+message）；一致项不入表
 （05 §4.4.2），数量写 summary.matched + fusion.notes。
+**覆盖率（P1 D-P2/Q2A）**：`coverage = (matched + conflict) / total`；total=0（C-1 短路）→ None。
 
 **置信度（D-M16）**：`overall = 0.5 + 0.5 × matched/(matched+conflict)`；
 无配对/降级 → 0.5 中性；level ≥0.8 high / ≥0.5 medium / <0.5 low。
+**verdict（P1 D-P3/D-P4/Q3A/Q5A）**：有配对 conflict=0 → consistent；
+有配对 conflict>0 → conflicted（level 联动强制 low，overall 公式不动）；
+无配对/降级/校验关闭 → unverifiable。
 
 **遗留缓解**：C-1 OCR 无数字短路 + notes「以路径 B 为准」；C-2 `_structure_answer`
 → drawingType；C-3 summary JSON 感知在 VisionService（docs/11 §1.5）。
@@ -334,12 +338,18 @@ class FusionService:
         return info
 
     def _fuse(self, vision: VisionReport, vector: VectorReport) -> FusionResult:
-        """融合（双路模式）：降级跳过校验 / 交叉校验 / 置信度（D-M16/D-M22）。"""
+        """融合（双路模式）：降级跳过校验 / 交叉校验 / 置信度（D-M16/D-M22）+ verdict（P1 D-P3/D-P4）。
+
+        verdict 判定矩阵（docs/13 §4.2）：
+        - 降级 / 校验关闭 / C-1 无数字短路 → `unverifiable`（0.5 中性 + notes 注明原因）
+        - 有配对且 conflict=0 → `consistent`（level 按公式）
+        - 有配对且 conflict>0 → `conflicted`（level 强制 low，Q5A；overall 公式不动）
+        """
         result = FusionResult()
         vision_degraded = vision.degraded.degraded
         vector_degraded = vector.degraded.degraded
 
-        # 任一降级 → 跳过交叉校验（docs/06 §6.5 第 5 条），置信度中性。
+        # 任一降级 → 跳过交叉校验（docs/06 §6.5 第 5 条），置信度中性 + verdict=unverifiable。
         if vision_degraded or vector_degraded:
             if vision_degraded and vector_degraded:
                 note = "双路均降级，融合结果不可用"
@@ -351,13 +361,17 @@ class FusionService:
             else:
                 note = f"矢量路降级（reason={vector.degraded.reason}），未做交叉校验"
             result.notes.append(note)
-            result.confidence = Confidence(overall=0.5, level="medium", basis=note)
+            result.confidence = Confidence(
+                overall=0.5, level="medium", basis=note, verdict="unverifiable"
+            )
             return result
 
         if not self.config.cross_check.enabled:
             note = "交叉校验已关闭（crosscheck.enabled=false）"
             result.notes.append(note)
-            result.confidence = Confidence(overall=0.5, level="medium", basis=note)
+            result.confidence = Confidence(
+                overall=0.5, level="medium", basis=note, verdict="unverifiable"
+            )
             return result
 
         items, summary = self._cross_validate(vision, vector)
@@ -365,7 +379,7 @@ class FusionService:
         result.summary = summary
 
         # C-1 短路：OCR 无真实尺寸数字（annotations 空 / 纯图 PDF / 图片引用+表格
-        # 过滤后无数字，REAL-23/24）→ 不产缺失噪音。
+        # 过滤后无数字，REAL-23/24）→ 不产缺失噪音 + verdict=unverifiable。
         if not self._has_ocr_tokens(vision):
             if vision.annotations and any(
                 _MD_IMAGE_REF_RE.search(span.text) or _HTML_TABLE_BLOCK_RE.search(span.text)
@@ -381,7 +395,9 @@ class FusionService:
                 # annotations 为空或纯文字无数字（原有 C-1 语义）。
                 note = "OCR 无数字可读（可能整页图像），尺寸核对以路径 B 为准"
             result.notes.append(note)
-            result.confidence = Confidence(overall=0.5, level="medium", basis=note)
+            result.confidence = Confidence(
+                overall=0.5, level="medium", basis=note, verdict="unverifiable"
+            )
             return result
 
         if summary.matched > 0:
@@ -390,8 +406,19 @@ class FusionService:
         pairs = summary.matched + summary.conflict
         overall = 0.5 + 0.5 * (summary.matched / pairs) if pairs > 0 else 0.5
         level = "high" if overall >= 0.8 else ("medium" if overall >= 0.5 else "low")
-        basis = f"vision+vector 双源，交叉校验 {summary.matched} 项一致 {summary.conflict} 项不一致"
-        result.confidence = Confidence(overall=overall, level=level, basis=basis)
+        # verdict 判定（D-P3）：有配对且 conflict>0 → conflicted；否则 consistent。
+        verdict = "conflicted" if summary.conflict > 0 else "consistent"
+        if verdict == "conflicted":
+            # Q5A level 联动：verdict=conflicted → level 强制 low（overall 公式不动）。
+            level = "low"
+        # basis 增强（D-P5）：含覆盖率与语义；pairs>0 时 total≥pairs>0，coverage 必非 None。
+        coverage_pct = (summary.coverage * 100) if summary.coverage is not None else 0.0
+        basis = (
+            f"vision+vector 双源，可配对 {pairs}/{summary.total}"
+            f"（覆盖率 {coverage_pct:.1f}%），"
+            f"{summary.matched} 项一致 {summary.conflict} 项不一致"
+        )
+        result.confidence = Confidence(overall=overall, level=level, basis=basis, verdict=verdict)
         return result
 
     def _build_report(
@@ -516,6 +543,11 @@ class FusionService:
             )
 
         if fusion is not None:
+            coverage_note = (
+                f"coverage={fusion.summary.coverage:.3f}"
+                if fusion.summary.coverage is not None
+                else "coverage=null"
+            )
             artifacts.append(
                 Artifact(
                     kind="cross_check",
@@ -524,7 +556,8 @@ class FusionService:
                     note=(
                         f"matched={fusion.summary.matched} "
                         f"missing={fusion.summary.missing} "
-                        f"conflict={fusion.summary.conflict}"
+                        f"conflict={fusion.summary.conflict} "
+                        f"{coverage_note}"
                     ),
                 )
             )
