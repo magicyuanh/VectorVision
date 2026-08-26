@@ -52,6 +52,22 @@ from vv.models.vision import Answer
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 # 标题栏 JSON 片段正则（尽力解析 `{...}`，复用 VisionAdapter 口径）。
 _JSON_FRAGMENT_RE = re.compile(r"\{[^{}]*\}")
+# Markdown 图片引用正则（MinerU 整页图像场景：`![](images/<sha256>.jpg)`，
+# 括号内是图片文件哈希，不是图纸尺寸——C-1 边界增强，REAL-23 归因）。
+_MD_IMAGE_REF_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+# HTML 表格行正则（MinerU 表格块输出 `<table>...</table>`，BOM 明细栏场景，
+# 序号/材料牌号等数字被贪心配对成尺寸——REAL-24 归因）。
+_HTML_TABLE_BLOCK_RE = re.compile(r"<table[\s>].*?</table>", re.IGNORECASE | re.DOTALL)
+# HTML 标签间文本正则（表格单元格内容，供尺寸语义判定）。
+_HTML_CELL_TEXT_RE = re.compile(r">([^<>]*)<")
+# 尺寸语义上下文正则（单元格含长度单位/直径符号/公差/毫米标注 → 保留为真实尺寸数字）：
+# mm / ㎜ / ø / Φ / φ / ± / M（螺纹公称）等上下文。
+_SIZE_SEMANTIC_RE = re.compile(
+    r"(?:mm|㎜|毫米|ø|Ø|φ|Φ|±|\bM\d)", re.IGNORECASE
+)
+# 公差后缀剥离正则（06 §6.5 第 1 条「去公差后缀」：`30±0.05` → 主值 30，
+# ±0.05 是公差不是尺寸数字；BOM 表格尺寸单元格场景 REAL-24 归因）。
+_TOLERANCE_SUFFIX_RE = re.compile(r"±\s*-?\d+(?:\.\d+)?")
 # 图类型关键词（C-2 兜底，docs/11 §1.5；顺序=特异度优先：轴类 先于 零件图）。
 _DRAWING_TYPE_KEYWORDS = ("轴类", "零件图", "装配图", "电气图")
 # 图类型 JSON 字段候选（C-2 兜底）。
@@ -348,9 +364,22 @@ class FusionService:
         result.cross_check = items
         result.summary = summary
 
-        # C-1 短路：OCR 无数字（annotations 空/纯图 PDF）→ 不产缺失噪音。
+        # C-1 短路：OCR 无真实尺寸数字（annotations 空 / 纯图 PDF / 图片引用+表格
+        # 过滤后无数字，REAL-23/24）→ 不产缺失噪音。
         if not self._has_ocr_tokens(vision):
-            note = "OCR 无数字可读（可能整页图像），尺寸核对以路径 B 为准"
+            if vision.annotations and any(
+                _MD_IMAGE_REF_RE.search(span.text) or _HTML_TABLE_BLOCK_RE.search(span.text)
+                for span in vision.annotations
+            ):
+                # annotations 有值但全部为图片引用/BOM 表格等非尺寸内容（C-1 边界增强，
+                # REAL-23/24 归因：MinerU 整页图像引用 + 表格 HTML，真实尺寸未 OCR 出）。
+                note = (
+                    "OCR 无可解析的尺寸数字（图片引用/BOM 表格等非尺寸内容已过滤），"
+                    "尺寸核对以路径 B 为准"
+                )
+            else:
+                # annotations 为空或纯文字无数字（原有 C-1 语义）。
+                note = "OCR 无数字可读（可能整页图像），尺寸核对以路径 B 为准"
             result.notes.append(note)
             result.confidence = Confidence(overall=0.5, level="medium", basis=note)
             return result
@@ -506,23 +535,83 @@ class FusionService:
     # ---------- 内部：辅助 ----------
 
     @staticmethod
-    def _extract_ocr_tokens(vision: VisionReport) -> list[_OcrToken]:
-        """从 annotations[].text 提取数字 token（正则，06 §6.5 第 1 条）。"""
+    def _strip_markdown_image_refs(text: str) -> str:
+        """剔除 Markdown 图片引用（`![](...)`）——图片文件哈希/路径不是图纸尺寸。
+
+        轴.dwg（REAL-23）实测：MinerU 输出整页图像时 annotations 为
+        `![](images/<sha256>.jpg)`，正则会把哈希数字当 OCR 尺寸参与配对，
+        导致 6 尺寸全 needs_review、交叉一致率 0.0% 误报。C-1 边界增强在此剔除。
+        """
+        return _MD_IMAGE_REF_RE.sub("", text)
+
+    @classmethod
+    def _extract_table_tokens(cls, text: str) -> list[_OcrToken]:
+        """从 HTML 表格块提取数字 token：只保留含尺寸语义上下文的单元格。
+
+        BOM 明细栏（REAL-24 压力机整机.dwg）实测：MinerU 把表格输出为
+        `<table>...</table>` HTML，序号（1/2/3…）与材料牌号（45#/40Cr/6206CE 的
+        45/40/6206 等）被当尺寸数字配对 → 18 needs_review + 354 vision_only 噪音。
+
+        规则（合理近似，注释说明）：
+        - 表格单元格文本含尺寸语义上下文（mm/㎜/毫米/直径符号 øØφΦ/公差 ±/螺纹 M\d）
+          → 视为真实尺寸数字，保留；
+        - 否则（序号/材料牌号/数量/百分比等非尺寸语义）→ 忽略；
+        - 表格外文本走普通提取（_NUMBER_RE 全量）。
+        """
+        tokens: list[_OcrToken] = []
+        for table_match in _HTML_TABLE_BLOCK_RE.finditer(text):
+            table_html = table_match.group()
+            for cell_match in _HTML_CELL_TEXT_RE.finditer(table_html):
+                cell_text = cell_match.group(1).strip()
+                if not cell_text:
+                    continue
+                if not _SIZE_SEMANTIC_RE.search(cell_text):
+                    # 非尺寸语义单元格（序号/材料牌号/数量）→ 忽略其中的数字。
+                    continue
+                # 尺寸单元格：剥离公差后缀（`30±0.05` → 只取主值 30，06 §6.5 去公差）。
+                cell_body = _TOLERANCE_SUFFIX_RE.sub("", cell_text)
+                for match in _NUMBER_RE.finditer(cell_body):
+                    raw = match.group()
+                    try:
+                        value = float(raw)
+                    except ValueError:
+                        continue
+                    tokens.append(_OcrToken(value=value, raw=raw, text=cell_text))
+        return tokens
+
+    @classmethod
+    def _extract_ocr_tokens(cls, vision: VisionReport) -> list[_OcrToken]:
+        """从 annotations[].text 提取数字 token（正则，06 §6.5 第 1 条）。
+
+        C-1 边界增强（REAL-23/24 归因）：提取前先剔除 Markdown 图片引用，
+        HTML 表格块走尺寸语义过滤（保留含 mm/直径/公差/螺纹上下文的数字，
+        忽略 BOM 序号/材料牌号等非尺寸数字）。
+        """
         tokens: list[_OcrToken] = []
         for span in vision.annotations:
-            for match in _NUMBER_RE.finditer(span.text):
+            text = cls._strip_markdown_image_refs(span.text)
+            # 表格块：按单元格尺寸语义过滤（含直径/单位上下文的数字才保留）。
+            tokens.extend(cls._extract_table_tokens(text))
+            # 表格块之外的文本：普通全量提取。
+            table_removed = _HTML_TABLE_BLOCK_RE.sub("", text)
+            for match in _NUMBER_RE.finditer(table_removed):
                 raw = match.group()
                 try:
                     value = float(raw)
                 except ValueError:
                     continue
-                tokens.append(_OcrToken(value=value, raw=raw, text=span.text))
+                tokens.append(_OcrToken(value=value, raw=raw, text=table_removed))
         return tokens
 
-    @staticmethod
-    def _has_ocr_tokens(vision: VisionReport) -> bool:
-        """OCR 是否有可解析数字（C-1 短路判定）。"""
-        return bool(FusionService._extract_ocr_tokens(vision))
+    @classmethod
+    def _has_ocr_tokens(cls, vision: VisionReport) -> bool:
+        """OCR 是否有可解析数字（C-1 短路判定）。
+
+        C-1 边界增强：`_extract_ocr_tokens` 已过滤图片引用/表格非尺寸数字，
+        因此「annotations 有值但全部是图片引用/表格」→ False → 走 D-M22 短路
+        （crossCheck=[] + notes「以路径 B 为准」，不产缺失噪音）。
+        """
+        return bool(cls._extract_ocr_tokens(vision))
 
     @staticmethod
     def _degraded_vector(reason: str, *, detail: str | None = None) -> VectorReport:

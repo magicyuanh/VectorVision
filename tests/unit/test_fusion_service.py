@@ -1,8 +1,10 @@
-"""FusionService UT（M3 新增，docs/11 §9.2 UT-FS-10~23）。
+"""FusionService UT（M3 新增，docs/11 §9.2 UT-FS-10~23；收尾补 UT-FS-24~27）。
 
 断言：DrawingReport 顶层结构 / auto 双路并行 / 交叉校验一致·冲突·容差边界·
 缺失三态·OCR 无数字短路 / 降级聚合 / 置信度公式与 level / 单路包装 /
 manifest 产物清单 / 图类型兜底 / _safe_get 透传。
+UT-FS-24~27（C-1 边界增强，REAL-23/24 归因）：Markdown 图片引用数字 / HTML 表格
+BOM 非尺寸数字被忽略；表格含尺寸语义数字保留；混合场景只保留真实尺寸文字。
 用 Fake 组件（不真连 HTTP/ODA）。
 """
 
@@ -290,6 +292,7 @@ def test_ut_fs_16_ocr_no_digit_short_circuit() -> None:
     assert report.fusion.summary.matched == 0
     assert report.fusion.summary.total == 0
     assert any("OCR 无数字可读" in n for n in report.fusion.notes)
+    assert any("以路径 B 为准" in n for n in report.fusion.notes)
     assert report.fusion.confidence.overall == 0.5
     assert report.fusion.confidence.level == "medium"
 
@@ -533,3 +536,106 @@ def test_cross_check_disabled() -> None:
     assert report.fusion.cross_check == []
     assert any("交叉校验已关闭" in n for n in report.fusion.notes)
     assert report.fusion.confidence.overall == 0.5
+
+
+def test_ut_fs_24_markdown_image_ref_ignored() -> None:
+    """UT-FS-24 C-1 边界增强：Markdown 图片引用数字（图片哈希）不参与配对。
+
+    REAL-23 轴.dwg 归因：MinerU 整页图像输出 `![](images/<sha256>.jpg)`，
+    哈希数字被正则当 OCR 尺寸 → 6 needs_review + 0.0% 一致率误报。
+    现在应过滤 → 无 token → D-M22 短路（crossCheck=[] + notes 注明）。
+    """
+    md = "![](images/9f2c1d3e4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d.jpg)"
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr(md)]),
+        vector=FakeVector(dimensions=[_dim(67.0, "A1"), _dim(30.0, "A2")]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.cross_check == []
+    assert report.fusion.summary.matched == 0
+    assert report.fusion.summary.missing == 0
+    assert report.fusion.summary.conflict == 0
+    assert report.fusion.summary.total == 0
+    # notes 注明「以路径 B 为准」（D-M22），且区分「有值但全被过滤」
+    assert any("以路径 B 为准" in n for n in report.fusion.notes)
+    assert any("图片引用" in n for n in report.fusion.notes)
+    assert report.fusion.confidence.overall == 0.5
+
+
+def test_ut_fs_25_html_table_bom_numbers_ignored() -> None:
+    """UT-FS-25 C-1 边界增强：HTML 表格非尺寸数字（BOM 序号/材料牌号）不参与配对。
+
+    REAL-24 压力机整机.dwg 归因：BOM 明细栏 HTML（序号 1/2/3、材料 45#/40Cr/6206CE）
+    被当尺寸数字 → 18 needs_review + 354 vision_only 噪音。表格含尺寸语义上下文
+    （mm/直径符号/公差）的数字保留，其余忽略。
+    """
+    table = (
+        "<table><thead><tr><th>序号</th><th>名称</th><th>材料</th><th>数量</th></tr></thead>"
+        "<tbody>"
+        "<tr><td>1</td><td>底座</td><td>45#</td><td>2</td></tr>"
+        "<tr><td>2</td><td>主轴</td><td>40Cr</td><td>1</td></tr>"
+        "<tr><td>3</td><td>轴承</td><td>6206CE</td><td>4</td></tr>"
+        "</tbody></table>"
+    )
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr(table)]),
+        vector=FakeVector(dimensions=[_dim(67.0, "A1"), _dim(30.0, "A2")]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.cross_check == []
+    assert report.fusion.summary.matched == 0
+    assert report.fusion.summary.missing == 0
+    assert report.fusion.summary.conflict == 0
+    assert any("以路径 B 为准" in n for n in report.fusion.notes)
+    assert any("表格" in n for n in report.fusion.notes)
+    assert report.fusion.confidence.overall == 0.5
+
+
+def test_ut_fs_26_table_size_semantic_numbers_kept() -> None:
+    """UT-FS-26 C-1 边界增强：HTML 表格内含尺寸语义的数字保留（含 mm/直径符号）。
+
+    规则：表格单元格文本含 mm/㎜/毫米/直径符号 øØφΦ/公差 ±/螺纹 M\d → 视为真实尺寸
+    数字保留参与配对；否则（序号/材料牌号/数量）忽略。
+    """
+    table = (
+        "<table><tbody>"
+        "<tr><td>1</td><td>轴径</td><td>ø67mm</td><td>2</td></tr>"
+        "<tr><td>2</td><td>长度</td><td>30±0.05</td><td>1</td></tr>"
+        "</tbody></table>"
+    )
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr(table)]),
+        vector=FakeVector(dimensions=[_dim(67.0, "A1"), _dim(30.0, "A2")]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.summary.matched == 2
+    assert report.fusion.summary.missing == 0
+    assert report.fusion.summary.conflict == 0
+    assert report.fusion.cross_check == []  # 全部一致 → 不入表
+    assert any("2 项尺寸数值交叉一致" in n for n in report.fusion.notes)
+
+
+def test_ut_fs_27_mixed_image_ref_and_real_text() -> None:
+    """UT-FS-27 C-1 边界增强：图片引用 + 真实尺寸文字混合 → 只保留真实文字数字。
+
+    轴.dwg 修复后预期：图片引用被过滤，真实尺寸文字（如 67）仍参与配对。
+    """
+    md = (
+        "![](images/abc123def456.jpg)\n"
+        "轴类零件图\n"
+        "关键尺寸：67mm、30mm\n"
+    )
+    svc = _service(
+        vision=FakeVision(annotations=[_ocr(md)]),
+        vector=FakeVector(dimensions=[_dim(67.0, "A1"), _dim(30.0, "A2")]),
+    )
+    report = svc.analyze(_dwg(), mode="auto")
+    assert report.fusion is not None
+    assert report.fusion.summary.matched == 2
+    assert report.fusion.summary.missing == 0
+    assert report.fusion.summary.conflict == 0
+    assert report.fusion.cross_check == []
+    assert any("2 项尺寸数值交叉一致" in n for n in report.fusion.notes)
