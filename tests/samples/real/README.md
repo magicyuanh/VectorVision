@@ -17,6 +17,11 @@
 - 交叉校验口径（D-M14/R20）：`abs(delta) ≤ abs_tolerance`（0.01，F3-3）；一致率 = matched/(matched+conflict)（07 §3.4，≥95% 通过）。
 - REAL-25：视觉服务不可用 → 顶层 degraded=true + fallbackMode=vector_only + 退出码 0（单路降级）；双路均降级 → 退出码 1。
 
+**M3 Known Issues 登记（QA 真连实测，docs/07 §5.5）**：
+- **REAL-23 轴.dwg**：MinerU 输出整页图像 Markdown 引用 `![](images/<sha256>.jpg)`，图片哈希被 `_extract_ocr_tokens` 当尺寸数字 → 6 尺寸全 needs_review、交叉一致率 0.0% 误报。**根因 = MinerU 整页图像引用（非多布局）**。C-1 增强后：过滤图片引用 → `crossCheck=[]` + notes「以路径 B 为准」（已真连验证）。
+- **REAL-24 压力机整机.dwg**：annotations 仅 2 条（图片引用 + BOM 表格 HTML）；真实尺寸文字（1859.99 等）OCR 未读出；BOM 序号/材料牌号（45#/40Cr/6206CE）被当尺寸数字配对 → 18 needs_review + 354 vision_only 噪音。C-1 增强后：表格非尺寸数字过滤，真实尺寸数字保留参与配对。
+- 处置：`FusionService._extract_ocr_tokens` 剔除图片引用 + HTML 表格按尺寸语义过滤 + C-1 短路语义扩展（annotations 有值但全为图片/表格 → crossCheck=[] + notes）；UT-FS-24~27 覆盖；pytest 全量 171 通过。
+
 **真实 DWG 不入 git**（.gitignore 已覆盖 `samples/`；本目录只放登记清单/README）。
 
 真连冒烟运行方式（tests/smoke/test_convert_smoke.py + test_vision_smoke.py + **test_fusion_smoke.py**）：

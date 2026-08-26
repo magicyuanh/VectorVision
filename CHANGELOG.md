@@ -17,11 +17,16 @@
 - 配置模型：`CrossCheckConfig`（enabled/abs_tolerance/dimension_only）+ `FusionConfig`（D-M25）
 - C-1 缓解（R26，不改渲染代码）：OCR 无数字短路 → `crossCheck=[]` + notes「尺寸核对以路径 B 为准」；C-3 修复：`VisionService._make_summary` JSON 感知
 - 测试：UT-FS-01~23（23）+ test_fusion_models（14）+ IT-11/12 + REAL-23~25 融合真连冒烟（tests/smoke/test_fusion_smoke.py）；pytest 全量 **151 个**通过；ruff/mypy strict 通过；零新增依赖
+- **C-1 边界增强（M3 收尾，REAL-23/24 Known Issue 归因）**：`_extract_ocr_tokens` 剔除 Markdown 图片引用 `![](...)`（图片哈希非图纸尺寸）；HTML 表格块按单元格尺寸语义过滤（含 mm/㎜/毫米/直径符号 øØφΦ/公差 ±/螺纹 M\d 的保留，BOM 序号/材料牌号忽略）；C-1 短路语义扩展——annotations 有值但全部为图片引用/表格 → `crossCheck=[]` + notes「尺寸核对以路径 B 为准」；UT-FS-24~27 新增；pytest 全量 **171 个**（170 passed + 1 smoke skip）；ruff/mypy strict 通过；轴.dwg 真连验证 `crossCheck=[]` + notes 注明（原 6 needs_review）
 
 ### Changed
 - `rel_tolerance=0.02` → `abs_tolerance=0.01`（D-M14/R20，06 §6.5 / 07 §3.4 口径同步）
 - 单路模式输出从裸 VisionReport/VectorReport → 统一 DrawingReport 顶层（R21，M2 裸 VisionReport 被取代）
 - `.gitignore`：`models/` → `/models/`（原无锚定误伤 `src/vv/models/` Python 包源码，本次补提交 M1/M2 models 包）
+
+### 后续演进观察（P1 评估，不实现）
+- **一致率口径**：`交叉一致率 = matched / (matched + conflict)` 中 missing（vision_only+vector_only）不计分母致失真——轴.dwg/压力机整机场景大量缺失时一致率仍可能「虚高/虚低」；P1 评估把 missing 占比（如 missing/(matched+conflict+missing)）作为质量信号输出，辅助判断「OCR 覆盖不足」而非仅看配对一致率。
+- **置信度语义张力**：`overall = 0.5 + 0.5 × matched/(matched+conflict)` 中 conflict>0 与「无配对」两种情况都输出 0.5，语义混淆（前者是「有冲突需复核」，后者是「无信息中性」）；P1 建议区分：无配对 → 0.5 中性（现状）；conflict>0 → 按冲突占比下调或标记 needs_review 态，避免把「有冲突」误读为「中等可信」。
 
 ## [0.3.0] - 2026-08-25
 
