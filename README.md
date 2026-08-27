@@ -6,10 +6,9 @@
 
 ## 状态
 
-**M3 里程碑（双路融合）✅**：路径 B 精确提取（M1）+ 路径 A 视觉理解（M2）+ 双路融合
-`FusionService` 交叉校验 → `DrawingReport` 顶层输出（schemaVersion=2.0.0 + manifest
-+ degraded + drawingType）→ CLI `cadread analyze` 完整版（4 模式统一入口）。
-业务逻辑按 docs/06 契约实现。
+**v0.5.0（P1：口径与置信度语义）✅**：双路融合（M3）+ 交叉校验增强——`CrossCheckSummary` 新增 `coverage` 覆盖率（正确性/完整性正交）、`Confidence` 新增 `verdict` 三态（consistent/conflicted/unverifiable）解决"0.5 同值"语义张力；`DrawingReport` 顶层输出（schemaVersion=2.1.0 + manifest
++ degraded + drawingType + vision/vector/fusion 三块）→ CLI `cadread analyze` 完整版（4 模式统一入口）。
+业务逻辑按 docs/06 契约实现；迭代历史见 CHANGELOG（v0.2.0 精确提取 → v0.3.0 视觉理解 → v0.4.0 双路融合 → v0.5.0 口径/置信度）。
 
 ## CLI 用法
 
